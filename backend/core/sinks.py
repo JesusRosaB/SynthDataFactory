@@ -8,7 +8,6 @@ from logging_setup import get_logger
 from security import ssrf
 from security.paths import owner_key, safe_name
 from abc import ABC, abstractmethod
-from urllib.parse import urlsplit
 
 logger = get_logger("sinks")
 
@@ -119,7 +118,7 @@ class HttpSink(DataSink):
     def __init__(self, url):
         ssrf.validate_url(url)
         self.url = url
-        self._literal = ssrf.is_ip_literal(urlsplit(url).hostname or "")
+        self._literal = ssrf.is_ip_literal(ssrf.parse_target(url)[1])
 
     def send(self, data: dict):
         if not self._literal:

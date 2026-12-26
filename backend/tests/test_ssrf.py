@@ -28,6 +28,14 @@ def _fake_gai(*ips):
         "http://2852039166/",
         "http://0xA9FEA9FE/",
         "http://0251.0376.0251.0376/",
+        "http://169.254.169.254\\@good.com/",
+        "http://good.com\\@169.254.169.254/",
+        "http://good@169.254.169.254/",
+        "http://169.254.169.254#@good.com/",
+        "http://169.254.169.254:80\\@good.com/",
+        "http://good.com/a\tb",
+        "http://good.com/a\nb",
+        "http://good.com/a b",
     ],
 )
 def test_always_blocked(url):
@@ -157,3 +165,24 @@ def test_start_rejects_ssrf_http_target(client):
     r = client.post("/api/simulation/start", json=body, headers=h)
     assert r.status_code == 422
     assert "169.254" in r.text or "blocked" in r.text.lower()
+
+
+def test_happy_paths(monkeypatch):
+    ssrf.validate_url("http://127.0.0.1:9000/x", block_private=False)
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34"))
+    ssrf.validate_url("https://good.com:8443/hook?a=1", block_private=True)
+
+
+def test_send_backslash_url_never_posts(monkeypatch):
+    import core.sinks as sinks
+
+    posted = []
+    monkeypatch.setattr(sinks.requests, "post", lambda *a, **k: posted.append(1))
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34"))
+    with pytest.raises(ValueError):
+        sinks.HttpSink("http://169.254.169.254\\@good.com/")
+    sink = sinks.HttpSink("http://good.com/x")
+    sink.url = "http://169.254.169.254\\@good.com/"
+    with pytest.raises(ValueError):
+        sink.send({"a": 1})
+    assert posted == []
