@@ -55,3 +55,50 @@ def test_username_normalization_nfkc_and_ascii_only(client):
     assert r.status_code == 200 and r.json()["username"] == "bob"
     r = client.post("/api/auth/register", json={"username": "éñe-x", "password": "password123"})
     assert r.status_code == 200 and r.json()["username"] == "e-x"
+
+
+def _seed_legacy(fake_redis, name, password="password123", argon=False):
+    import hashlib as _h
+
+    salt = "s4lt"
+    if argon:
+        stored = passwords.hash_password(password)
+        fields = {"username": name, "password_hash": stored}
+    else:
+        stored = _h.sha256((salt + password).encode()).hexdigest()
+        fields = {"username": name, "salt": salt, "password_hash": stored}
+    fake_redis.hset(f"user:{name}", mapping=fields)
+
+
+def test_legacy_non_ascii_user_can_still_login_and_is_upgraded(client, fake_redis):
+    _seed_legacy(fake_redis, "josé")
+    for typed in ("José", "josé"):
+        r = client.post("/api/auth/login", json={"username": typed, "password": "password123"})
+        assert r.status_code == 200, r.text
+        assert r.json()["username"] == "josé"
+        me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {r.json()['token']}"})
+        assert me.json()["username"] == "josé"
+    data = fake_redis.hgetall("user:josé")
+    assert data[b"password_hash"].startswith(b"$argon2")
+    assert b"salt" not in data
+    assert not fake_redis.exists("user:jos")
+
+
+def test_legacy_non_ascii_user_with_argon_hash_logs_in(client, fake_redis):
+    _seed_legacy(fake_redis, "用户x1", argon=True)
+    r = client.post("/api/auth/login", json={"username": "用户x1", "password": "password123"})
+    assert r.status_code == 200 and r.json()["username"] == "用户x1"
+
+
+def test_legacy_non_ascii_wrong_password_401(client, fake_redis):
+    _seed_legacy(fake_redis, "josé")
+    r = client.post("/api/auth/login", json={"username": "josé", "password": "badpassword"})
+    assert r.status_code == 401
+
+
+def test_register_conflicting_with_legacy_non_ascii_key_409(client, fake_redis):
+    _seed_legacy(fake_redis, "josé")
+    r = client.post("/api/auth/register", json={"username": "josé", "password": "password123"})
+    assert r.status_code == 409
+    r = client.post("/api/auth/register", json={"username": "José", "password": "password123"})
+    assert r.status_code == 409

@@ -137,6 +137,11 @@ def _sanitize_username(username: str) -> str:
     return "".join(ch for ch in folded if ch in _USERNAME_ALLOWED)
 
 
+def _legacy_username(username: str) -> str:
+    """Pre-argon2 sanitizer (kept so existing non-ASCII accounts stay reachable)."""
+    return "".join(ch for ch in username.strip().lower() if ch.isalnum() or ch in ("_", "-"))
+
+
 def _extract_token(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -204,7 +209,7 @@ def create_app(lang: str = "es") -> FastAPI:
             raise HTTPException(status_code=400, detail="Invalid username")
 
         user_key = f"user:{username}"
-        if _r().exists(user_key):
+        if _r().exists(user_key) or _r().exists(f"user:{_legacy_username(payload.username)}"):
             raise HTTPException(status_code=409, detail="User already exists")
 
         pwd_hash = passwords.hash_password(payload.password)
@@ -226,7 +231,11 @@ def create_app(lang: str = "es") -> FastAPI:
         username = _sanitize_username(payload.username)
         user_key = f"user:{username}"
         if not _r().exists(user_key):
-            raise HTTPException(status_code=401, detail="Invalid credentials")
+            # fall back to the legacy key (non-ASCII accounts created before strict normalization)
+            username = _legacy_username(payload.username)
+            user_key = f"user:{username}"
+            if not _r().exists(user_key):
+                raise HTTPException(status_code=401, detail="Invalid credentials")
 
         user_data = _r().hgetall(user_key)
         salt = user_data.get(b"salt", b"").decode("utf-8")
