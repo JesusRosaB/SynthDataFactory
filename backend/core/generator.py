@@ -2,18 +2,19 @@ import random
 import uuid
 import math
 from faker import Faker
-from datetime import datetime
+from datetime import datetime, timezone
 
 fake = Faker("es_ES")
 
 
-def generate_row(schema: list, sensor_pool: list = None, step: int = 0):
+def generate_row(schema: list, sensor_pool: list | None = None, step: int = 0, include_firmware: bool = True) -> dict:
     row = {}
 
     # Lógica Mult-Sensor: Si hay un pool, elegimos uno al azar
     if sensor_pool:
         row["sensor_id"] = random.choice(sensor_pool)
-        row["firmware_ver"] = "v1.4.2"  # Dato extra de relleno para realismo
+        if include_firmware:
+            row["firmware_ver"] = "v1.4.2"  # Dato extra de relleno para realismo
 
     for field in schema:
         # 1. Gestión de Nulos
@@ -69,7 +70,7 @@ def generate_row(schema: list, sensor_pool: list = None, step: int = 0):
             else:
                 val = None
         elif ftype == "datetime":
-            val = datetime.now().isoformat()
+            val = datetime.now(timezone.utc).isoformat()
         elif ftype == "timeseries":
             # Parámetros de configuración para series temporales
             base_value = float(field.get("base_value", 50.0))
@@ -94,6 +95,6 @@ def generate_row(schema: list, sensor_pool: list = None, step: int = 0):
 
     # Metadata automática
     if "_timestamp" not in row:
-        row["_timestamp"] = datetime.utcnow().isoformat()
+        row["_timestamp"] = datetime.now(timezone.utc).isoformat()
 
     return row

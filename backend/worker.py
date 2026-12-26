@@ -2,7 +2,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import redis
 from rq import Worker
@@ -109,7 +109,7 @@ def _write_history(sim_id, config, start_time, total, schema, rs):
     except redis.RedisError:
         final_status = None
     final_status = final_status or ("error" if rs.failed else "stopped")
-    end_time = datetime.utcnow()
+    end_time = datetime.now(timezone.utc)
     target = config.get("target_type", "file")
     entry = {
         "sim_id": sim_id,
@@ -198,7 +198,7 @@ def _run_loop(sim_id, config, sink, rs, hb, limit):
 
 def simulation_task(sim_id, config):
     logger.info("starting simulation %s", sim_id)
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
     status_key = f"sim_status:{sim_id}"
     total = config.get("total_records", 100)
     schema = config.get("schema_fields", [])

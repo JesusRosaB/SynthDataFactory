@@ -9,7 +9,7 @@ import hashlib
 import ipaddress
 import secrets
 import redis.exceptions as redis_exc
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from fastapi import FastAPI, HTTPException, Depends, Header, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -388,7 +388,7 @@ def create_app(lang: str = "es") -> FastAPI:
             mapping={
                 "username": username,
                 "password_hash": pwd_hash,
-                "created_at": datetime.utcnow().isoformat(),
+                "created_at": datetime.now(timezone.utc).isoformat(),
             },
         )
 
