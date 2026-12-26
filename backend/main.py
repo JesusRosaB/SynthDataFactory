@@ -1,21 +1,24 @@
 import uuid
 import os
 import json
+import logging
 import unicodedata
 import hashlib
 import ipaddress
 import secrets
 import redis.exceptions as redis_exc
 from datetime import datetime
+from enum import Enum
 from fastapi import FastAPI, HTTPException, Depends, Header, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from rq import Queue
 from config import Config, env_int
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
+from core import quotas
 from security import passwords, ratelimit, secretbox, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
 
@@ -34,30 +37,92 @@ def _q():
     return Queue(connection=get_redis())
 
 
+class TargetType(str, Enum):
+    file = "file"
+    mqtt = "mqtt"
+    kafka = "kafka"
+    http = "http"
+    rabbitmq = "rabbitmq"
+    postgres = "postgres"
+    mongodb = "mongodb"
+    mysql = "mysql"
+
+
+class FileFormat(str, Enum):
+    json = "json"
+    csv = "csv"
+    xml = "xml"
+    toml = "toml"
+    toon = "toon"
+
+
+# Exactly the types core/generator.py supports and the UI offers.
+ALLOWED_FIELD_TYPES = (
+    "int float name email city country phone address company job ip_address latitude longitude "
+    "credit_card iban url choice datetime uuid timeseries"
+).split()
+
+# Required fields per target (all must be non-blank).
+TARGET_REQUIRED = {
+    "file": [],
+    "mqtt": ["mqtt_host", "mqtt_topic"],
+    "kafka": ["kafka_bootstrap", "kafka_topic"],
+    "http": ["http_url"],
+    "rabbitmq": ["rabbitmq_host", "rabbitmq_queue"],
+    "postgres": ["postgres_host", "postgres_db", "postgres_user", "postgres_password"],
+    "mongodb": ["mongodb_db"],
+    "mysql": ["mysql_host", "mysql_db", "mysql_user", "mysql_password"],
+}
+
+
 class FieldSchema(BaseModel):
     name: str = Field(..., description="Nombre del campo / Field Name", example="temperature")
-    type: str = Field(
-        ..., description="Tipo de dato / Data Type (integer, float, categorical, city...)", example="float"
-    )
-    options: Optional[List[str]] = Field(None, description="Opciones para 'categorical' / Options for 'categorical'")
+    type: str = Field(..., description="Tipo de dato / Data Type (int, float, choice, city...)", example="float")
+    options: Optional[List[str]] = Field(None, description="Opciones para 'choice' / Options for 'choice'")
     weights: Optional[List[float]] = Field(None, description="Pesos probabilísticos / Probabilistic weights")
     min: Optional[float] = Field(None, description="Valor mínimo / Min value")
     max: Optional[float] = Field(None, description="Valor máximo / Max value")
     null_percentage: int = Field(0, description="% Nulos / % Nulls", ge=0, le=100)
+    base_value: Optional[float] = Field(None, description="Timeseries: valor base / base value")
+    trend_slope: Optional[float] = Field(None, description="Timeseries: pendiente / trend slope")
+    seasonal_amplitude: Optional[float] = Field(None, description="Timeseries: amplitud estacional")
+    seasonal_period: Optional[float] = Field(None, description="Timeseries: periodo estacional")
+    noise_level: Optional[float] = Field(None, description="Timeseries: nivel de ruido / noise level")
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, v):
+        if v not in ALLOWED_FIELD_TYPES:
+            raise ValueError(f"unknown field type {v!r}; allowed: {', '.join(ALLOWED_FIELD_TYPES)}")
+        return v
+
+    @model_validator(mode="after")
+    def _check_shape(self):
+        if self.type == "choice":
+            if not self.options:
+                raise ValueError(f"field {self.name!r}: 'choice' requires non-empty options")
+            if self.weights is not None:
+                if len(self.weights) != len(self.options):
+                    raise ValueError(f"field {self.name!r}: weights length must equal options length")
+                if any(w < 0 for w in self.weights) or sum(self.weights) <= 0:
+                    raise ValueError(f"field {self.name!r}: weights must be >= 0 with a positive sum")
+        if self.type in ("int", "float") and self.min is not None and self.max is not None and self.min > self.max:
+            raise ValueError(f"field {self.name!r}: min must be <= max")
+        return self
 
 
 class SimConfig(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
+
     simulation_name: str = Field(..., description="Nombre de simulación / Simulation Name")
     total_records: int = Field(..., description="Total registros / Total records", gt=0)
     delay_seconds: float = Field(0, description="Retraso (segundos) / Delay (seconds)", ge=0)
     device_count: int = Field(1, description="Cantidad dispositivos / Device count", gt=0)
 
-    target_type: str = Field(
+    target_type: TargetType = Field(
         ..., description="Destino (file, mqtt, kafka, http, rabbitmq, postgres, mongodb, mysql) / Target type"
     )
-    file_format: Optional[str] = Field(
-        "json", pattern="^(json|csv|xml|toml|toon)$", description="Formato de archivo / File format"
-    )
+    file_format: Optional[FileFormat] = Field("json", description="Formato de archivo / File format")
 
     mqtt_host: Optional[str] = Field(None, description="MQTT Host")
     mqtt_port: Optional[int] = Field(1883, description="MQTT Port")
@@ -84,6 +149,14 @@ class SimConfig(BaseModel):
     mysql_table: Optional[str] = Field("synthetic_data", description="MySQL Table")
 
     schema_fields: List[FieldSchema] = Field(..., description="Esquema de campos / Field Schema")
+
+    @model_validator(mode="after")
+    def _check_target_fields(self):
+        target = self.target_type.value if isinstance(self.target_type, TargetType) else self.target_type
+        missing = [f for f in TARGET_REQUIRED[target] if not str(getattr(self, f) or "").strip()]
+        if missing:
+            raise ValueError(f"target_type '{target}' requires: {', '.join(missing)}")
+        return self
 
 
 class SimulationResponse(BaseModel):
@@ -366,6 +439,17 @@ def create_app(lang: str = "es") -> FastAPI:
                 ssrf.validate_url(config.http_url or "")
             except ValueError as e:
                 raise HTTPException(status_code=422, detail=str(e))
+        config_payload = config.dict()
+        config_payload["owner_user"] = current_user
+        try:
+            quotas.check_start(current_user, config_payload, _r(), Config.DATA_DIR)
+        except quotas.QuotaError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
+        try:
+            encrypted_payload = secretbox.encrypt_secrets(config_payload)
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to encrypt simulation secrets")
+            raise HTTPException(status_code=500, detail="Could not secure simulation credentials")
         sim_id = str(uuid.uuid4())[:8]
 
         _r().hset(
@@ -379,9 +463,12 @@ def create_app(lang: str = "es") -> FastAPI:
             },
         )
 
-        config_payload = config.dict()
-        config_payload["owner_user"] = current_user
-        _q().enqueue(simulation_task, sim_id, secretbox.encrypt_secrets(config_payload), job_timeout=-1)
+        try:
+            _q().enqueue(simulation_task, sim_id, encrypted_payload, job_timeout=quotas.job_timeout_seconds())
+        except Exception:
+            _r().delete(f"sim_status:{sim_id}")
+            logging.getLogger(__name__).exception("Failed to enqueue simulation")
+            raise HTTPException(status_code=503, detail="Could not queue simulation")
 
         return {"message": endpoints["start"]["response"], "sim_id": sim_id}
 
