@@ -1,7 +1,7 @@
 import uuid
 import os
 import json
-import hashlib
+import unicodedata
 import secrets
 from datetime import datetime
 from fastapi import FastAPI, HTTPException, Depends, Header, Query
@@ -13,6 +13,7 @@ from config import Config
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
+from security import passwords
 
 # Import GROQ (optional)
 try:
@@ -128,13 +129,12 @@ class AuthMeResponse(BaseModel):
     username: str
 
 
-def _hash_password(password: str, salt: str) -> str:
-    return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+_USERNAME_ALLOWED = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
 def _sanitize_username(username: str) -> str:
-    normalized = "".join(ch for ch in username.strip().lower() if ch.isalnum() or ch in ("_", "-"))
-    return normalized
+    folded = unicodedata.normalize("NFKC", username).lower()
+    return "".join(ch for ch in folded if ch in _USERNAME_ALLOWED)
 
 
 def _extract_token(authorization: Optional[str]) -> Optional[str]:
@@ -207,13 +207,11 @@ def create_app(lang: str = "es") -> FastAPI:
         if _r().exists(user_key):
             raise HTTPException(status_code=409, detail="User already exists")
 
-        salt = secrets.token_hex(16)
-        pwd_hash = _hash_password(payload.password, salt)
+        pwd_hash = passwords.hash_password(payload.password)
         _r().hset(
             user_key,
             mapping={
                 "username": username,
-                "salt": salt,
                 "password_hash": pwd_hash,
                 "created_at": datetime.utcnow().isoformat(),
             },
@@ -233,8 +231,12 @@ def create_app(lang: str = "es") -> FastAPI:
         user_data = _r().hgetall(user_key)
         salt = user_data.get(b"salt", b"").decode("utf-8")
         stored_hash = user_data.get(b"password_hash", b"").decode("utf-8")
-        if _hash_password(payload.password, salt) != stored_hash:
+        ok, needs_rehash = passwords.verify_password(payload.password, stored_hash, salt)
+        if not ok:
             raise HTTPException(status_code=401, detail="Invalid credentials")
+        if needs_rehash:
+            _r().hset(user_key, "password_hash", passwords.hash_password(payload.password))
+            _r().hdel(user_key, "salt")
 
         token = secrets.token_urlsafe(32)
         _r().setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
