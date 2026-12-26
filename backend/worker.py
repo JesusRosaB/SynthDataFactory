@@ -6,6 +6,7 @@ from config import Config
 from core.generator import generate_row
 from core.sinks import get_sink
 from redis_client import get_redis
+from security import secretbox
 
 
 def _r():
@@ -49,6 +50,13 @@ def smart_sleep(seconds, status_key):
 def simulation_task(sim_id, config):
     print(f"Worker: Iniciando simulación {sim_id}...")
     start_time = datetime.utcnow()
+
+    try:
+        config = secretbox.decrypt_secrets(config)
+    except ValueError as e:
+        print(f"Error fatal descifrando credenciales: {e}")
+        _r().hset(f"sim_status:{sim_id}", "status", "error")
+        return
 
     # 1. Configurar Sink (Salida)
     sink = None

@@ -13,7 +13,7 @@ from config import Config
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
-from security import passwords, ssrf
+from security import passwords, secretbox, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
 
 # Import GROQ (optional)
@@ -295,7 +295,7 @@ def create_app(lang: str = "es") -> FastAPI:
 
         config_payload = config.dict()
         config_payload["owner_user"] = current_user
-        _q().enqueue(simulation_task, sim_id, config_payload, job_timeout=-1)
+        _q().enqueue(simulation_task, sim_id, secretbox.encrypt_secrets(config_payload), job_timeout=-1)
 
         return {"message": endpoints["start"]["response"], "sim_id": sim_id}
 

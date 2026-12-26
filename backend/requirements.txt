@@ -1,4 +1,5 @@
 argon2-cffi==25.1.0
+cryptography==51.0.1
 dict2xml==1.7.8
 Faker==40.83.0
 fastapi==0.168.5
