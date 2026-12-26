@@ -2,18 +2,20 @@ import uuid
 import os
 import json
 import unicodedata
+import hashlib
+import ipaddress
 import secrets
 from datetime import datetime
-from fastapi import FastAPI, HTTPException, Depends, Header, Query
+from fastapi import FastAPI, HTTPException, Depends, Header, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from rq import Queue
-from config import Config
+from config import Config, env_int
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
-from security import passwords, secretbox, ssrf
+from security import passwords, ratelimit, secretbox, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
 
 # Import GROQ (optional)
@@ -145,6 +147,44 @@ def _legacy_username(username: str) -> str:
     return "".join(ch for ch in username.strip().lower() if ch.isalnum() or ch in ("_", "-"))
 
 
+LOGIN_WINDOW_SECONDS = 60
+REGISTER_WINDOW_SECONDS = 3600
+
+
+def _peer_host(request: Request) -> Optional[str]:
+    return request.client.host if request.client else None
+
+
+def _client_ip(request: Request) -> str:
+    """Peer address; X-Real-IP is honoured only when the peer is a private/loopback proxy."""
+    peer = _peer_host(request)
+    try:
+        addr = ipaddress.ip_address(peer) if peer else None
+    except ValueError:
+        addr = None
+    if addr is not None and (addr.is_private or addr.is_loopback):
+        hint = (request.headers.get("x-real-ip") or "").strip()
+        try:
+            return str(ipaddress.ip_address(hint))
+        except ValueError:
+            pass
+    return peer or "unknown"
+
+
+def _rl_username(username: str) -> str:
+    name = _sanitize_username(username)
+    return name if len(name) <= 64 else hashlib.sha256(name.encode("utf-8")).hexdigest()
+
+
+def _enforce(key: str, limit: int, window: int) -> None:
+    if not ratelimit.hit(key, limit, window):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many attempts, try again later",
+            headers={"Retry-After": str(ratelimit.retry_after(key, window))},
+        )
+
+
 def _extract_token(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
         return None
@@ -206,7 +246,12 @@ def create_app(lang: str = "es") -> FastAPI:
         tags=["Authentication"],
         summary="Registrar usuario / Register user",
     )
-    def register_user(payload: AuthRegisterRequest):
+    def register_user(payload: AuthRegisterRequest, request: Request):
+        _enforce(
+            f"register:{_client_ip(request)}",
+            env_int("SDF_REGISTER_RATE_LIMIT", 10),
+            REGISTER_WINDOW_SECONDS,
+        )
         username = _sanitize_username(payload.username)
         if len(username) < 3:
             raise HTTPException(status_code=400, detail="Invalid username")
@@ -230,7 +275,9 @@ def create_app(lang: str = "es") -> FastAPI:
         return {"message": "User registered", "token": token, "username": username}
 
     @app.post("/api/auth/login", response_model=AuthResponse, tags=["Authentication"], summary="Iniciar sesión / Login")
-    def login_user(payload: AuthLoginRequest):
+    def login_user(payload: AuthLoginRequest, request: Request):
+        rl_key = f"login:{_client_ip(request)}:{_rl_username(payload.username)}"
+        _enforce(rl_key, env_int("SDF_LOGIN_RATE_LIMIT", 5), LOGIN_WINDOW_SECONDS)
         username = _sanitize_username(payload.username)
         legacy = _legacy_username(payload.username)
         if legacy != username and _r().exists(f"user:{legacy}"):
@@ -250,6 +297,7 @@ def create_app(lang: str = "es") -> FastAPI:
             _r().hset(user_key, "password_hash", passwords.hash_password(payload.password))
             _r().hdel(user_key, "salt")
 
+        ratelimit.reset(rl_key)
         token = secrets.token_urlsafe(32)
         _r().setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
         return {"message": "Login successful", "token": token, "username": username}
