@@ -3,6 +3,8 @@ import csv
 import os
 import requests
 import re
+import math
+from xml.sax.saxutils import escape as xml_escape
 
 from logging_setup import get_logger
 from security import ssrf
@@ -28,10 +30,6 @@ try:
     import toml
 except ImportError:
     toml = None
-try:
-    from dict2xml import dict2xml
-except ImportError:
-    dict2xml = None
 try:
     import psycopg2
     from psycopg2 import sql as psycopg2_sql
@@ -64,54 +62,143 @@ def _validate_identifier(value: str, label: str) -> str:
     return value
 
 
+ALLOWED_FILE_FORMATS = ("json", "csv", "xml", "toml", "toon")
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_INT64 = 2**63
+
+
+def _dedupe(names):
+    return list(dict.fromkeys(names))
+
+
+def _clean(v):
+    """Make a value JSON-safe: NaN/inf -> None, recurse into containers."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, dict):
+        return {str(k): _clean(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_clean(x) for x in v]
+    return v
+
+
+def _json_dumps(v) -> str:
+    return json.dumps(_clean(v), ensure_ascii=False, allow_nan=False, default=str)
+
+
+def _scalar(v):
+    """Flatten a value to None / bool / int / float / str (used by CSV, XML, TOML, TOON)."""
+    if v is None or isinstance(v, (bool, str)):
+        return v
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (dict, list, tuple)):
+        return _json_dumps(v)
+    return str(v)
+
+
+def _xml_tag(name) -> str:
+    tag = re.sub(r"\W", "_", str(name))
+    if not tag or tag[0].isdigit():
+        tag = "_" + tag
+    return tag
+
+
+def _xml_text(v) -> str:
+    s = _XML_ILLEGAL.sub("", str(v))
+    return xml_escape(s, {"\r": "&#13;"})
+
+
 class FileSink(DataSink):
-    def __init__(self, filename, fmt="json"):
+    """Writes rows to a file; the file is a valid document after any close().
+
+    csv: header comes from ``fieldnames`` (written at open, even with zero rows).
+    If ``fieldnames`` is None the header is taken from the first row (legacy);
+    in both cases missing keys -> "" (restval) and unknown keys are ignored.
+    """
+
+    def __init__(self, filename, fmt="json", fieldnames=None):
+        if fmt not in ALLOWED_FILE_FORMATS:
+            raise ValueError(f"Unsupported file format: {fmt!r}")
+        if fmt in ("toml", "toon") and toml is None:
+            raise RuntimeError("toml no instalado")
         self.filepath = filename
         self.fmt = fmt
+        self.fieldnames = _dedupe(fieldnames) if fieldnames is not None else None
         self.first_row = True
-        os.makedirs(os.path.dirname(self.filepath), exist_ok=True)
+        self._closed = False
+        self._writer = None
+        os.makedirs(os.path.dirname(self.filepath) or ".", exist_ok=True)
 
-        # Modo Append para ficheros grandes
-        mode = "w"
-        self.file = open(self.filepath, mode, encoding="utf-8")
+        self.file = open(self.filepath, "w", encoding="utf-8", newline="" if fmt == "csv" else None)
+        try:
+            if fmt == "json":
+                self.file.write("[")
+            elif fmt == "xml":
+                self.file.write('<?xml version="1.0" encoding="UTF-8"?>\n<root>\n')
+            elif fmt == "csv" and self.fieldnames is not None:
+                self._start_csv(self.fieldnames)
+        except Exception:
+            self.file.close()
+            raise
 
-        if self.fmt == "json":
-            self.file.write("[")
-        elif self.fmt == "xml":
-            self.file.write("<root>\n")
-        elif self.fmt == "toml":
-            # TOML standard format - will write a single TOML document
-            self.file.write("# TOML Document\n\n")
+    def _start_csv(self, names):
+        self.fieldnames = list(names)
+        self._writer = csv.DictWriter(
+            self.file, fieldnames=self.fieldnames, restval="", extrasaction="ignore", lineterminator="\n"
+        )
+        self._writer.writeheader()
 
     def send(self, data: dict):
-        if self.fmt == "json":
-            if not self.first_row:
-                self.file.write(",\n")
-            self.file.write(json.dumps(data, ensure_ascii=False))
-        elif self.fmt == "csv":
-            writer = csv.DictWriter(self.file, fieldnames=data.keys())
-            if self.first_row:
-                writer.writeheader()
-            writer.writerow(data)
-        elif self.fmt == "toml" and toml:
-            # TOML standard: writes each record as a table entry
-            record_name = f"record_{hash(frozenset(data.items())) % 10000}"
-            self.file.write(f"[{record_name}]\n")
-            self.file.write(toml.dumps(data) + "\n")
-        elif self.fmt == "toon" and toml:
-            # TOON format: streaming blocks separated by delimiters
-            self.file.write(toml.dumps(data) + "\n#---\n")
-        elif self.fmt == "xml" and dict2xml:
-            self.file.write(dict2xml(data, wrap="record", indent="  ") + "\n")
-
+        # Serialize fully first, then write once: a failure never leaves a partial row.
+        fmt = self.fmt
+        if fmt == "json":
+            chunk = ("" if self.first_row else ",\n") + _json_dumps(data)
+            self.file.write(chunk)
+        elif fmt == "csv":
+            row = {k: _scalar(v) for k, v in data.items()}
+            row = {k: ("" if v is None else v) for k, v in row.items()}
+            if self._writer is None:
+                self._start_csv(row.keys())
+            self._writer.writerow(row)
+        elif fmt == "xml":
+            parts = []
+            for k, v in data.items():
+                tag = _xml_tag(k)
+                v = _scalar(v)
+                parts.append(f"<{tag}/>" if v is None else f"<{tag}>{_xml_text(v)}</{tag}>")
+            self.file.write("  <record>" + "".join(parts) + "</record>\n")
+        else:  # toml / toon
+            row = {}
+            for k, v in data.items():
+                v = _scalar(v)
+                if v is None:
+                    continue
+                if isinstance(v, int) and not isinstance(v, bool) and not -_INT64 <= v < _INT64:
+                    v = str(v)
+                row[str(k)] = v
+            body = toml.dumps(row)
+            if fmt == "toml":
+                self.file.write("[[records]]\n" + body + "\n")
+            else:
+                self.file.write(body + "\n#---\n")
         self.first_row = False
 
     def close(self):
-        if self.fmt == "json":
-            self.file.write("]")
-        elif self.fmt == "xml":
-            self.file.write("</root>")
-        self.file.close()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self.fmt == "json":
+                self.file.write("]")
+            elif self.fmt == "xml":
+                self.file.write("</root>\n")
+            elif self.fmt == "csv" and self._writer is None:
+                self.file.write("")
+        finally:
+            self.file.close()
 
 
 class HttpSink(DataSink):
@@ -279,9 +366,6 @@ class MySQLSink(DataSink):
 
 
 # Factory
-ALLOWED_FILE_FORMATS = ("json", "csv", "xml", "toml", "toon")
-
-
 def get_sink(config: dict, sim_id: str, data_dir: str):
     t = config.get("target_type")
 
@@ -292,7 +376,11 @@ def get_sink(config: dict, sim_id: str, data_dir: str):
         owner = owner_key(config.get("owner_user") or "anon")
         name = safe_name(config.get("simulation_name", ""))
         fname = os.path.join(data_dir, f"{owner}__{name}_{sim_id}.{fmt}")
-        return FileSink(fname, fmt)
+        names = [f["name"] for f in config.get("schema_fields", []) if isinstance(f, dict) and "name" in f]
+        if (config.get("device_count") or 1) > 1:
+            names += ["sensor_id", "firmware_ver"]
+        names.append("_timestamp")
+        return FileSink(fname, fmt, fieldnames=_dedupe(names))
     elif t == "http":
         return HttpSink(config["http_url"])
     elif t == "kafka":
