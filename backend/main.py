@@ -229,13 +229,13 @@ def create_app(lang: str = "es") -> FastAPI:
     @app.post("/api/auth/login", response_model=AuthResponse, tags=["Authentication"], summary="Iniciar sesión / Login")
     def login_user(payload: AuthLoginRequest):
         username = _sanitize_username(payload.username)
+        legacy = _legacy_username(payload.username)
+        if legacy != username and _r().exists(f"user:{legacy}"):
+            # legacy account (pre strict normalization) takes precedence over the stripped name
+            username = legacy
         user_key = f"user:{username}"
         if not _r().exists(user_key):
-            # fall back to the legacy key (non-ASCII accounts created before strict normalization)
-            username = _legacy_username(payload.username)
-            user_key = f"user:{username}"
-            if not _r().exists(user_key):
-                raise HTTPException(status_code=401, detail="Invalid credentials")
+            raise HTTPException(status_code=401, detail="Invalid credentials")
 
         user_data = _r().hgetall(user_key)
         salt = user_data.get(b"salt", b"").decode("utf-8")

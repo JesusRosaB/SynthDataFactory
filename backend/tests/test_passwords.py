@@ -102,3 +102,19 @@ def test_register_conflicting_with_legacy_non_ascii_key_409(client, fake_redis):
     assert r.status_code == 409
     r = client.post("/api/auth/register", json={"username": "José", "password": "password123"})
     assert r.status_code == 409
+
+
+def test_legacy_key_takes_precedence_over_stripped_collision(client, fake_redis):
+    _seed_legacy(fake_redis, "josé", password="password-jose")
+    _seed_legacy(fake_redis, "jos", password="password-jos")
+
+    def login(name, pw):
+        return client.post("/api/auth/login", json={"username": name, "password": pw})
+
+    r = login("josé", "password-jose")
+    assert r.status_code == 200 and r.json()["username"] == "josé"
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {r.json()['token']}"})
+    assert me.json()["username"] == "josé"
+    r = login("jos", "password-jos")
+    assert r.status_code == 200 and r.json()["username"] == "jos"
+    assert login("josé", "password-jos").status_code == 401
