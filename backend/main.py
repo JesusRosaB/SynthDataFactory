@@ -1,3 +1,4 @@
+import time
 import uuid
 import os
 import json
@@ -532,7 +533,27 @@ def create_app(lang: str = "es") -> FastAPI:
         "/api/simulation/all", tags=[tag_sim], summary=endpoints["all"]["summary"], description=endpoints["all"]["desc"]
     )
     def get_all_status(current_user: str = Depends(get_current_user)):
-        return state.list_user_sims(_r(), current_user)
+        sims = state.list_user_sims(_r(), current_user)
+        try:
+            stale_after = env_int("SDF_HEARTBEAT_STALE_SECONDS", 30)
+        except ValueError:
+            stale_after = 30
+        now = time.time()
+        for sim_id, data in sims.items():
+            # Only `running` sims are checked. A missing `hb` (sims created before heartbeats
+            # existed) is never treated as stale; new sims get `hb` in the queued->running transition.
+            if data.get("status") != "running":
+                continue
+            try:
+                hb = float(data["hb"])
+            except (KeyError, ValueError):
+                continue
+            if now - hb > stale_after and state.transition(
+                _r(), sim_id, "error", {"running"}, last_error="worker lost"
+            ):
+                data["status"] = "error"
+                data["last_error"] = "worker lost"
+        return sims
 
     @app.get(
         "/api/simulation/history",
