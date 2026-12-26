@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
+    branches: [master]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -13,8 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install ruff
-      - run: ruff check backend && ruff format --check backend
+      - run: pip install ruff==0.17.8
+      - run: ruff check backend
+      - run: ruff format --check backend
 
   test:
     runs-on: ubuntu-latest
@@ -27,7 +33,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: pytest
+      - run: pytest -m "not integration"
 
   integration:
     if: github.event_name == 'workflow_dispatch'
