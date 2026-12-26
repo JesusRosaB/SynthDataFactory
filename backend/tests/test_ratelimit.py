@@ -92,7 +92,7 @@ def test_long_username_key_is_capped():
 
     assert main._rl_username("a" * 5000) != "a" * 5000
     assert len(main._rl_username("a" * 5000)) == 64
-    assert main._rl_username("Alice") == "alice"
+    assert main._rl_username("alice") == "alice"
 
 
 def test_register_limit_per_ip(client):
@@ -137,3 +137,36 @@ def test_x_real_ip_honoured_from_private_peer(client, monkeypatch):
 def test_non_ip_peer_does_not_crash(client, monkeypatch, host):
     _fake_peer(monkeypatch, host)
     assert _login(client, ip="1.2.3.4").status_code == 401
+
+
+CIRCLED = "\u24d0\u24d1\u24d2\u24d3\u24d4\u24d5"
+
+
+def test_spelling_variants_of_existing_account_share_one_counter(client):
+    client.post("/api/auth/register", json={"username": "joe", "password": "password123"})
+    codes = [_login(client, user="joe" + c).status_code for c in CIRCLED]
+    assert codes == [401] * 5 + [429]
+
+
+def test_spelling_variants_of_legacy_account_share_one_counter(client, fake_redis):
+    fake_redis.hset("user:josé", mapping={"username": "josé", "password_hash": "x"})
+    variants = ["jo" + c + "sé" for c in CIRCLED]
+    codes = [_login(client, user=v).status_code for v in variants]
+    assert codes == [401] * 5 + [429]
+
+
+def test_unknown_username_limited_per_normalized_form(client):
+    codes = [_login(client, user="ghost" + c).status_code for c in CIRCLED]
+    assert 429 not in codes  # different normalized forms: separate counters
+    assert [_login(client, user="nobody").status_code for _ in range(6)][-1] == 429
+    assert _login(client, user="NOBODY").status_code == 429  # same normalized form
+
+
+def test_success_resets_resolved_account_counter(client):
+    client.post("/api/auth/register", json={"username": "joe", "password": "password123"})
+    for c in CIRCLED[:4]:
+        assert _login(client, user="joe" + c).status_code == 401
+    assert _login(client, user="joe" + CIRCLED[4], pw="password123").status_code == 200
+    for c in CIRCLED[:5]:
+        assert _login(client, user="joe" + c).status_code == 401
+    assert _login(client, user="joe").status_code == 429

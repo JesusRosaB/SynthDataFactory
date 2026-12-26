@@ -171,9 +171,18 @@ def _client_ip(request: Request) -> str:
     return peer or "unknown"
 
 
-def _rl_username(username: str) -> str:
-    name = _sanitize_username(username)
+def _rl_username(name: str) -> str:
     return name if len(name) <= 64 else hashlib.sha256(name.encode("utf-8")).hexdigest()
+
+
+def _resolve_login_account(raw_username: str) -> str:
+    """Account name login will actually use: legacy key first, else the normalized name."""
+    username = _sanitize_username(raw_username)
+    legacy = _legacy_username(raw_username)
+    if legacy != username and _r().exists(f"user:{legacy}"):
+        # legacy account (pre strict normalization) takes precedence over the stripped name
+        return legacy
+    return username
 
 
 def _enforce(key: str, limit: int, window: int) -> None:
@@ -276,13 +285,9 @@ def create_app(lang: str = "es") -> FastAPI:
 
     @app.post("/api/auth/login", response_model=AuthResponse, tags=["Authentication"], summary="Iniciar sesión / Login")
     def login_user(payload: AuthLoginRequest, request: Request):
-        rl_key = f"login:{_client_ip(request)}:{_rl_username(payload.username)}"
+        username = _resolve_login_account(payload.username)
+        rl_key = f"login:{_client_ip(request)}:{_rl_username(username)}"
         _enforce(rl_key, env_int("SDF_LOGIN_RATE_LIMIT", 5), LOGIN_WINDOW_SECONDS)
-        username = _sanitize_username(payload.username)
-        legacy = _legacy_username(payload.username)
-        if legacy != username and _r().exists(f"user:{legacy}"):
-            # legacy account (pre strict normalization) takes precedence over the stripped name
-            username = legacy
         user_key = f"user:{username}"
         if not _r().exists(user_key):
             raise HTTPException(status_code=401, detail="Invalid credentials")
