@@ -71,3 +71,6 @@ Desktop.ini
 # --- Logs ---
 *.log
 celerybeat-schedule
+# --- SDD / secrets ---
+.superpowers/
+.sdf_secret_key
