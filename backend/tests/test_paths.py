@@ -69,3 +69,77 @@ def test_generated_file_listed_and_downloadable(client, tmp_path, monkeypatch, s
     r = client.get(f"/api/files/download/{files[0]}", headers=h)
     assert r.status_code == 200
     assert '"k": 1' in r.text
+
+
+def _write(tmp_path, owner, name="s", sim_id="id1"):
+    from core.sinks import get_sink
+
+    sink = get_sink(
+        {"target_type": "file", "file_format": "json", "owner_user": owner, "simulation_name": name},
+        sim_id,
+        str(tmp_path),
+    )
+    sink.send({"owner": owner})
+    sink.close()
+
+
+def test_owner_key():
+    from security.paths import owner_key
+
+    assert owner_key("alice_") == "alice_"
+    k = owner_key("josé")
+    assert k.startswith("jos-") and len(k) == len("jos-") + 8
+    assert owner_key("josé") == k and owner_key("josè") != k
+
+
+def test_users_cannot_see_each_others_files(client, tmp_path, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.Config, "DATA_DIR", str(tmp_path))
+    users = ["alice", "alice_", "_alice", "alice__", "abc__b", "abc_b", "abc"]
+    heads = {u: auth_headers(client, username=u) for u in users}
+    for u in users:
+        _write(tmp_path, u, sim_id=f"id{users.index(u)}")
+    for u in users:
+        files = client.get("/api/files", headers=heads[u]).json()["files"]
+        assert files == [f"s_id{users.index(u)}.json"], (u, files)
+        r = client.get(f"/api/files/download/{files[0]}", headers=heads[u])
+        assert r.json() == [{"owner": u}]
+        for other in users:
+            if other != u:
+                oname = f"s_id{users.index(other)}.json"
+                assert client.get(f"/api/files/download/{oname}", headers=heads[u]).status_code == 404
+    # crafted names with "__" must not reach other owners' files
+    r = client.get("/api/files/download/_s_id0.json", headers=heads["alice_"])
+    assert r.status_code == 404
+
+
+def test_legacy_nonascii_owner_roundtrip(client, tmp_path, monkeypatch):
+    import main
+    from security.paths import owner_key
+
+    monkeypatch.setattr(main.Config, "DATA_DIR", str(tmp_path))
+    _write(tmp_path, "josé")
+    assert (tmp_path / f"{owner_key('josé')}__s_id1.json").exists()
+    main.app.dependency_overrides[main.get_current_user] = lambda: "josé"
+    main.app.dependency_overrides[main.get_current_user_for_download] = lambda: "josé"
+    try:
+        files = client.get("/api/files").json()["files"]
+        assert files == ["s_id1.json"]
+        assert client.get("/api/files/download/s_id1.json").status_code == 200
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_unknown_file_format_rejected(client, tmp_path):
+    from core.sinks import get_sink
+
+    with pytest.raises(ValueError):
+        get_sink(
+            {"target_type": "file", "file_format": "x/../../evil", "simulation_name": "s"},
+            "id",
+            str(tmp_path),
+        )
+    h = auth_headers(client)
+    body = {"simulation_name": "s", "target_type": "file", "file_format": "x/../../evil", "fields": []}
+    assert client.post("/api/simulation/start", json=body, headers=h).status_code == 422

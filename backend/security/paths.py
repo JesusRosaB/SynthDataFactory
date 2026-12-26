@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 
@@ -26,3 +27,20 @@ def resolve_inside(base_dir: str, filename: str) -> str:
     if os.path.commonpath([base, target]) != base or target == base:
         raise ValueError("Path escapes base directory")
     return target
+
+
+_OWNER_OK = re.compile(r"^[a-z0-9_-]+$")
+
+
+def owner_key(username: str) -> str:
+    """Collision-free, filename-safe owner token. Normalized usernames are used verbatim."""
+    if _OWNER_OK.fullmatch(username or ""):
+        return username
+    slug = "".join(ch for ch in (username or "").lower() if ch in "abcdefghijklmnopqrstuvwxyz0123456789_-")
+    digest = hashlib.sha1((username or "").encode("utf-8")).hexdigest()[:8]
+    return f"{slug}-{digest}"
+
+
+def file_owner(stored_name: str) -> str:
+    """Owner part of a stored file name `{owner}__{name}_{id}.{fmt}`."""
+    return stored_name.rsplit("__", 1)[0] if "__" in stored_name else ""

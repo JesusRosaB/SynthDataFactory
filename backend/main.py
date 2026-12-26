@@ -14,7 +14,7 @@ from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
 from security import passwords
-from security.paths import resolve_inside, safe_name
+from security.paths import file_owner, owner_key, resolve_inside
 
 # Import GROQ (optional)
 try:
@@ -52,7 +52,9 @@ class SimConfig(BaseModel):
     target_type: str = Field(
         ..., description="Destino (file, mqtt, kafka, http, rabbitmq, postgres, mongodb, mysql) / Target type"
     )
-    file_format: Optional[str] = Field("json", description="Formato de archivo / File format")
+    file_format: Optional[str] = Field(
+        "json", pattern="^(json|csv|xml|toml|toon)$", description="Formato de archivo / File format"
+    )
 
     mqtt_host: Optional[str] = Field(None, description="MQTT Host")
     mqtt_port: Optional[int] = Field(1883, description="MQTT Port")
@@ -467,8 +469,11 @@ def create_app(lang: str = "es") -> FastAPI:
         if not os.path.exists(Config.DATA_DIR):
             return {"files": []}
         all_files = os.listdir(Config.DATA_DIR)
-        prefix = f"{safe_name(current_user, fallback='anon')}__"
-        visible_files = [f for f in all_files if not f.startswith(".") and f.startswith(prefix)]
+        owner = owner_key(current_user)
+        prefix = f"{owner}__"
+        visible_files = [
+            f for f in all_files if not f.startswith(".") and f.startswith(prefix) and file_owner(f) == owner
+        ]
         visible_files = [f[len(prefix) :] for f in visible_files]
         visible_files.sort(reverse=True)
         return {"files": visible_files}
@@ -480,9 +485,12 @@ def create_app(lang: str = "es") -> FastAPI:
         description=endpoints["download"]["desc"],
     )
     def download_file(filename: str, current_user: str = Depends(get_current_user_for_download)):
-        owner = safe_name(current_user, fallback="anon")
+        owner = owner_key(current_user)
+        stored = f"{owner}__{filename}"
         try:
-            path = resolve_inside(Config.DATA_DIR, f"{owner}__{filename}")
+            if file_owner(stored) != owner:
+                raise ValueError("Not owner")
+            path = resolve_inside(Config.DATA_DIR, stored)
         except ValueError:
             raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
         if os.path.isfile(path):

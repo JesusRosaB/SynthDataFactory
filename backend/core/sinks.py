@@ -4,7 +4,7 @@ import os
 import requests
 import re
 
-from security.paths import safe_name
+from security.paths import owner_key, safe_name
 from abc import ABC, abstractmethod
 
 # Librerías opcionales (para que no falle si falta alguna al arrancar)
@@ -266,12 +266,17 @@ class MySQLSink(DataSink):
 
 
 # Factory
+ALLOWED_FILE_FORMATS = ("json", "csv", "xml", "toml", "toon")
+
+
 def get_sink(config: dict, sim_id: str, data_dir: str):
     t = config.get("target_type")
 
     if t == "file":
-        fmt = config.get("file_format", "json")
-        owner = safe_name(config.get("owner_user", "anon"), fallback="anon")
+        fmt = config.get("file_format") or "json"
+        if fmt not in ALLOWED_FILE_FORMATS:
+            raise ValueError(f"Unsupported file_format: {fmt!r}")
+        owner = owner_key(config.get("owner_user") or "anon")
         name = safe_name(config.get("simulation_name", ""))
         fname = os.path.join(data_dir, f"{owner}__{name}_{sim_id}.{fmt}")
         return FileSink(fname, fmt)
