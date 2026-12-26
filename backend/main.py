@@ -5,6 +5,7 @@ import unicodedata
 import hashlib
 import ipaddress
 import secrets
+import redis.exceptions as redis_exc
 from datetime import datetime
 from fastapi import FastAPI, HTTPException, Depends, Header, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -217,12 +218,44 @@ def get_current_user(authorization: Optional[str] = Header(None, alias="Authoriz
     return _resolve_user_from_token(token)
 
 
+DOWNLOAD_TOKEN_TTL = 60
+
+
+def _consume_download_token(token: str) -> Optional[Dict[str, str]]:
+    """Atomically read-and-delete a single-use download token; None if absent/expired."""
+    key = f"dl_token:{token}"
+    r = _r()
+    try:
+        raw = r.getdel(key)
+    except (AttributeError, redis_exc.ResponseError):
+        pipe = r.pipeline(transaction=True)
+        pipe.get(key)
+        pipe.delete(key)
+        raw = pipe.execute()[0]
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def get_current_user_for_download(
-    token: Optional[str] = Query(None), authorization: Optional[str] = Header(None, alias="Authorization")
+    filename: str,
+    dl: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> str:
+    """Bearer header, or a single-use `?dl=` token bound to this exact file. Never the auth token."""
     bearer_token = _extract_token(authorization)
-    resolved_token = bearer_token or token
-    return _resolve_user_from_token(resolved_token)
+    if bearer_token:
+        return _resolve_user_from_token(bearer_token)
+    if not dl:
+        raise HTTPException(status_code=401, detail="Missing authentication token")
+    data = _consume_download_token(dl)
+    if not data or data.get("filename") != filename or not data.get("user"):
+        raise HTTPException(status_code=401, detail="Invalid or expired download token")
+    return str(data["user"])
 
 
 def create_app(lang: str = "es") -> FastAPI:
@@ -536,6 +569,17 @@ def create_app(lang: str = "es") -> FastAPI:
         visible_files.sort(reverse=True)
         return {"files": visible_files}
 
+    def _owned_file_path(current_user: str, filename: str) -> Optional[str]:
+        owner = owner_key(current_user)
+        try:
+            stored = f"{owner}__{filename}"
+            if file_owner(stored) != owner:
+                return None
+            path = resolve_inside(Config.DATA_DIR, stored)
+        except ValueError:
+            return None
+        return path if os.path.isfile(path) else None
+
     @app.get(
         "/api/files/download/{filename}",
         tags=[tag_files],
@@ -543,17 +587,27 @@ def create_app(lang: str = "es") -> FastAPI:
         description=endpoints["download"]["desc"],
     )
     def download_file(filename: str, current_user: str = Depends(get_current_user_for_download)):
-        owner = owner_key(current_user)
-        stored = f"{owner}__{filename}"
-        try:
-            if file_owner(stored) != owner:
-                raise ValueError("Not owner")
-            path = resolve_inside(Config.DATA_DIR, stored)
-        except ValueError:
+        path = _owned_file_path(current_user, filename)
+        if path is None:
             raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
-        if os.path.isfile(path):
-            return FileResponse(path, filename=filename)
-        raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
+        return FileResponse(path, filename=filename)
+
+    @app.post("/api/files/download-token/{filename}", tags=[tag_files])
+    def create_download_token(filename: str, current_user: str = Depends(get_current_user)):
+        if _owned_file_path(current_user, filename) is None:
+            raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
+        _enforce(
+            f"dltoken:{_rl_username(current_user)}",
+            env_int("SDF_DOWNLOAD_TOKEN_RATE_LIMIT", 60),
+            LOGIN_WINDOW_SECONDS,
+        )
+        token = secrets.token_urlsafe(32)
+        _r().setex(
+            f"dl_token:{token}",
+            DOWNLOAD_TOKEN_TTL,
+            json.dumps({"user": current_user, "filename": filename}),
+        )
+        return {"token": token, "expires_in": DOWNLOAD_TOKEN_TTL}
 
     @app.post(
         "/api/ai/generate-schema",
