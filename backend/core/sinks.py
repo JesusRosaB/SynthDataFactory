@@ -28,10 +28,6 @@ try:
 except ImportError:
     pika = None
 try:
-    import toml
-except ImportError:
-    toml = None
-try:
     import psycopg2
     from psycopg2 import sql as psycopg2_sql
 except ImportError:
@@ -74,14 +70,48 @@ def _dedupe(names):
 
 _SURROGATES = re.compile("[\ud800-\udfff]")
 _NUL = re.compile("\x00")
-# C0 controls except \t \n \r, plus DEL: toml.dumps cannot round-trip these
-_TOML_CTRL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_TOML_ESC = {"\\": "\\\\", '"': '\\"', "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+_TOML_NEEDS_ESC = re.compile('[\\\\"\x00-\x1f\x7f]')
+_TOML_BARE = re.compile(r"[A-Za-z0-9_-]+")
 
 
-def _clean_str(s: str, strict: bool = False) -> str:
-    """Lone surrogates -> U+FFFD, NUL removed; strict (TOML/TOON) also drops other control chars."""
-    s = _SURROGATES.sub("\ufffd", s)
-    return (_TOML_CTRL if strict else _NUL).sub("", s)
+def _clean_str(s: str) -> str:
+    """Lone surrogates -> U+FFFD; NUL removed."""
+    return _NUL.sub("", _SURROGATES.sub("\ufffd", s))
+
+
+def _toml_str(s: str) -> str:
+    """TOML 1.0 basic string; only what the spec requires is escaped, the rest is literal UTF-8."""
+    esc = _TOML_NEEDS_ESC.sub(lambda m: _TOML_ESC.get(m.group(), f"\\u{ord(m.group()):04x}"), s)
+    return f'"{esc}"'
+
+
+def _toml_key(k: str) -> str:
+    return k if _TOML_BARE.fullmatch(k) else _toml_str(k)
+
+
+def _toml_value(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v) if -_INT64 <= v < _INT64 else _toml_str(str(v))
+    if isinstance(v, float):
+        return repr(v)
+    return _toml_str(str(v))
+
+
+def _toml_body(row: dict) -> str:
+    lines, seen = [], set()
+    for k, v in row.items():
+        v = _scalar(v)
+        if v is None:
+            continue
+        key = _toml_key(_clean_str(str(k)))
+        if key in seen:  # keys colliding after cleaning would make the document invalid
+            continue
+        seen.add(key)
+        lines.append(f"{key} = {_toml_value(v)}\n")
+    return "".join(lines)
 
 
 def _clean(v):
@@ -147,8 +177,6 @@ class FileSink(DataSink):
     def __init__(self, filename, fmt="json", fieldnames=None):
         if fmt not in ALLOWED_FILE_FORMATS:
             raise ValueError(f"Unsupported file format: {fmt!r}")
-        if fmt in ("toml", "toon") and toml is None:
-            raise RuntimeError("toml no instalado")
         self.filepath = filename
         self.fmt = fmt
         self.fieldnames = _dedupe(_clean_str(str(n)) for n in fieldnames) if fieldnames is not None else None
@@ -194,17 +222,7 @@ class FileSink(DataSink):
                 parts.append(f"<{tag}/>" if v is None else f"<{tag}>{_xml_text(v)}</{tag}>")
             self.file.write("  <record>" + "".join(parts) + "</record>\n")
         else:  # toml / toon
-            row = {}
-            for k, v in data.items():
-                v = _scalar(v)
-                if isinstance(v, str):
-                    v = _clean_str(v, strict=True)
-                if v is None:
-                    continue
-                if isinstance(v, int) and not isinstance(v, bool) and not -_INT64 <= v < _INT64:
-                    v = str(v)
-                row[_clean_str(str(k), strict=True)] = v
-            body = toml.dumps(row)
+            body = _toml_body(data)
             if fmt == "toml":
                 self.file.write("[[records]]\n" + body + "\n")
             else:

@@ -344,3 +344,94 @@ def test_xml_name_table_well_formed(tmp_path):
     tags = [c.tag for c in rec]
     assert "área" in tags and "温度" in tags and "a_b" in tags and "_1abc" in tags
     assert "temp__C" in tags
+
+
+# ---- fix round 2: own TOML/TOON serializer ---------------------------------------------------
+
+FULL_POOL = (
+    [chr(c) for c in range(0x80, 0xA0)]
+    + ["\xa0", "\xad", "\u2028", "\u2029", "\ufeff", "\u200f", "\u200e", "\u202e"]
+    + ["\\", "\\x41", "\\u0041", "\\\\x", "\\x", "C:\\x41", "a\\", '"', "'", "'''", '"""', "#", "[", "]", "="]
+    + ["\n", "\r", "\t", "\r\n", "😀", "é", "温", " ", "a", "Z", "0", ".", "-", "_"]
+    + [chr(c) for c in range(0x01, 0x20)]
+    + ["\x7f", "\x00", "\ud800", "\udfff"]
+)
+
+
+def _norm(s):
+    """Documented _clean_str normalisation: NUL removed, lone surrogates -> U+FFFD."""
+    return s.replace("\x00", "").replace("\ud800", "\ufffd").replace("\udfff", "\ufffd")
+
+
+@pytest.mark.parametrize("fmt", ["toml", "toon"])
+@pytest.mark.parametrize("ch", FULL_POOL, ids=lambda c: f"U+{ord(c[0]):04X}-{len(c)}")
+def test_toml_exact_roundtrip_each_pool_item(tmp_path, fmt, ch):
+    val = f"a{ch}b"
+    key = f"k{ch}k"
+    sink, path = make(tmp_path, fmt, [key, "v"])
+    sink.send({key: val, "v": ch})
+    sink.close()
+    rows = parse(path, fmt)
+    assert rows == [{_norm(key): _norm(val), "v": _norm(ch)}]
+
+
+@pytest.mark.parametrize("fmt", ["toml", "toon"])
+def test_toml_exact_roundtrip_mixed(tmp_path, fmt):
+    val = "".join(FULL_POOL)
+    sink, path = make(tmp_path, fmt, ["v", val])
+    sink.send({"v": val, val: val})
+    sink.close()
+    assert parse(path, fmt) == [{"v": _norm(val), _norm(val): _norm(val)}]
+
+
+@pytest.mark.parametrize("fmt", ["toml", "toon"])
+def test_reviewer_regressions(tmp_path, fmt):
+    vals = ["\xa0", "\xa0x", "a\xa0b", "10\xa0km", "C:\\x41", "a\\x", "\\x", "\x85abc", "\xadsoft"]
+    sink, path = make(tmp_path, fmt, ["v"])
+    for v in vals:
+        sink.send({"v": v})
+    sink.close()
+    assert [r["v"] for r in parse(path, fmt)] == vals
+
+
+@pytest.mark.parametrize("fmt", ["toml", "toon"])
+def test_toml_numbers_bools_none_nan_inf_hugeint(tmp_path, fmt):
+    sink, path = make(tmp_path, fmt, ["i", "f", "t", "n", "nan", "inf", "big", "z", "neg", "e"])
+    sink.send(
+        {
+            "i": -5,
+            "f": 1.25,
+            "t": True,
+            "n": None,
+            "nan": math.nan,
+            "inf": -math.inf,
+            "big": 10**30,
+            "z": -0.0,
+            "neg": 2**63 - 1,
+            "e": 1e22,
+        }
+    )
+    sink.close()
+    (row,) = parse(path, fmt)
+    assert row["i"] == -5 and row["f"] == 1.25 and row["t"] is True
+    assert "n" not in row and "nan" not in row and "inf" not in row
+    assert row["big"] == str(10**30) and row["neg"] == 2**63 - 1 and row["e"] == 1e22
+    assert row["z"] == 0.0 and math.copysign(1, row["z"]) == -1
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("inferred", [False, True])
+def test_full_pool_fuzz(tmp_path, fmt, inferred):
+    import random
+
+    rnd = random.Random(99 if inferred else 7)
+    sink, path = make(tmp_path, fmt, None if inferred else ["a", "b"])
+    for _ in range(250):
+        sink.send(
+            {
+                "a": "".join(rnd.choice(FULL_POOL) for _ in range(rnd.randint(0, 10))),
+                "b": "".join(rnd.choice(FULL_POOL) for _ in range(rnd.randint(1, 6))),
+            }
+        )
+    sink.close()
+    assert len(parse(path, fmt)) == 250
