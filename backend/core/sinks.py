@@ -4,6 +4,7 @@ import os
 import requests
 import re
 import math
+import unicodedata
 from xml.sax.saxutils import escape as xml_escape
 
 from logging_setup import get_logger
@@ -71,12 +72,26 @@ def _dedupe(names):
     return list(dict.fromkeys(names))
 
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
+_NUL = re.compile("\x00")
+# C0 controls except \t \n \r, plus DEL: toml.dumps cannot round-trip these
+_TOML_CTRL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_str(s: str, strict: bool = False) -> str:
+    """Lone surrogates -> U+FFFD, NUL removed; strict (TOML/TOON) also drops other control chars."""
+    s = _SURROGATES.sub("\ufffd", s)
+    return (_TOML_CTRL if strict else _NUL).sub("", s)
+
+
 def _clean(v):
-    """Make a value JSON-safe: NaN/inf -> None, recurse into containers."""
+    """Make a value JSON-safe: NaN/inf -> None, sanitize strings, recurse into containers."""
     if isinstance(v, float):
         return v if math.isfinite(v) else None
+    if isinstance(v, str):
+        return _clean_str(v)
     if isinstance(v, dict):
-        return {str(k): _clean(x) for k, x in v.items()}
+        return {_clean_str(str(k)): _clean(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [_clean(x) for x in v]
     return v
@@ -88,7 +103,9 @@ def _json_dumps(v) -> str:
 
 def _scalar(v):
     """Flatten a value to None / bool / int / float / str (used by CSV, XML, TOML, TOON)."""
-    if v is None or isinstance(v, (bool, str)):
+    if isinstance(v, str):
+        return _clean_str(v)
+    if v is None or isinstance(v, bool):
         return v
     if isinstance(v, int):
         return v
@@ -96,12 +113,20 @@ def _scalar(v):
         return v if math.isfinite(v) else None
     if isinstance(v, (dict, list, tuple)):
         return _json_dumps(v)
-    return str(v)
+    return _clean_str(str(v))
+
+
+# XML 1.0 (5th ed.) NameStartChar / NameChar, minus ":" "." "-" to keep names namespace-safe
+_XML_START = "A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff\u200c-\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\U00010000-\U000effff"
+_XML_NOT_NAMECHAR = re.compile(f"[^{_XML_START}0-9\u00b7\u0300-\u036f\u203f-\u2040]")
+_XML_NAME_START = re.compile(f"[{_XML_START}]")
+# expat is stricter than the spec ranges (rejects U+FFFD, symbols...): also require \w (or explicit extenders)
+_NOT_WORD = re.compile("[^\\w\u00b7\u0300-\u036f\u203f-\u2040]")
 
 
 def _xml_tag(name) -> str:
-    tag = re.sub(r"\W", "_", str(name))
-    if not tag or tag[0].isdigit():
+    tag = _NOT_WORD.sub("_", _XML_NOT_NAMECHAR.sub("_", _clean_str(str(name))))
+    if not _XML_NAME_START.match(tag) or unicodedata.category(tag[0]) == "Nd":
         tag = "_" + tag
     return tag
 
@@ -126,7 +151,7 @@ class FileSink(DataSink):
             raise RuntimeError("toml no instalado")
         self.filepath = filename
         self.fmt = fmt
-        self.fieldnames = _dedupe(fieldnames) if fieldnames is not None else None
+        self.fieldnames = _dedupe(_clean_str(str(n)) for n in fieldnames) if fieldnames is not None else None
         self.first_row = True
         self._closed = False
         self._writer = None
@@ -146,9 +171,7 @@ class FileSink(DataSink):
 
     def _start_csv(self, names):
         self.fieldnames = list(names)
-        self._writer = csv.DictWriter(
-            self.file, fieldnames=self.fieldnames, restval="", extrasaction="ignore", lineterminator="\n"
-        )
+        self._writer = csv.DictWriter(self.file, fieldnames=self.fieldnames, restval="", extrasaction="ignore")
         self._writer.writeheader()
 
     def send(self, data: dict):
@@ -158,7 +181,7 @@ class FileSink(DataSink):
             chunk = ("" if self.first_row else ",\n") + _json_dumps(data)
             self.file.write(chunk)
         elif fmt == "csv":
-            row = {k: _scalar(v) for k, v in data.items()}
+            row = {_clean_str(str(k)): _scalar(v) for k, v in data.items()}
             row = {k: ("" if v is None else v) for k, v in row.items()}
             if self._writer is None:
                 self._start_csv(row.keys())
@@ -174,11 +197,13 @@ class FileSink(DataSink):
             row = {}
             for k, v in data.items():
                 v = _scalar(v)
+                if isinstance(v, str):
+                    v = _clean_str(v, strict=True)
                 if v is None:
                     continue
                 if isinstance(v, int) and not isinstance(v, bool) and not -_INT64 <= v < _INT64:
                     v = str(v)
-                row[str(k)] = v
+                row[_clean_str(str(k), strict=True)] = v
             body = toml.dumps(row)
             if fmt == "toml":
                 self.file.write("[[records]]\n" + body + "\n")

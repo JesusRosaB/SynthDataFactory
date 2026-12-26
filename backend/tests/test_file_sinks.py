@@ -297,3 +297,50 @@ def test_get_sink_fieldnames_multi_device(tmp_path):
 def test_get_sink_unknown_format(tmp_path):
     with pytest.raises(ValueError):
         get_sink(_cfg(file_format="exe"), "s", str(tmp_path))
+
+
+# ---- fix round 1: control chars / surrogates / XML names -------------------------------------
+
+TRICKY = ["\x00", "\x01", "\x1f", "\x7f", "\ud800", "\udfff", "\x0b", "\x08"]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("bad", TRICKY)
+def test_tricky_chars_in_values_and_keys_keep_rows(tmp_path, fmt, bad):
+    key = f"k{bad}ey"
+    sink, path = make(tmp_path, fmt, [key, "v"])
+    for i in range(3):
+        sink.send({key: f"abc{bad}def", "v": f"x{bad}{i}"})
+    sink.close()
+    rows = parse(path, fmt)
+    assert len(rows) == 3
+    texts = " ".join(str(x) for r in rows for x in r.values())
+    assert "abc" in texts and "def" in texts
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_fuzz_all_formats_parse_back(tmp_path, fmt):
+    import random
+
+    rnd = random.Random(1234)
+    pool = list("ab <>&\"'\n\r\t,]#=.[") + TRICKY + ["é", "😀", "\u2028", "\ufffe", "\uffff", "²", "٣", "\u00b7"]
+    sink, path = make(tmp_path, fmt, ["a", "b"])
+    for _ in range(200):
+        sv = "".join(rnd.choice(pool) for _ in range(rnd.randint(0, 12)))
+        sink.send({"a": sv, "b": "".join(rnd.choice(pool) for _ in range(5))})
+    sink.close()
+    assert len(parse(path, fmt)) == 200
+
+
+XML_NAMES = ["²", "m²", "x²", "٣", "1abc", "·", "temp_°C", "área", "温度", "a b", "a.b", ""]
+
+
+def test_xml_name_table_well_formed(tmp_path):
+    sink, path = make(tmp_path, "xml", XML_NAMES)
+    sink.send({n: i for i, n in enumerate(XML_NAMES)})
+    sink.close()
+    rec = ET.parse(path).getroot().find("record")
+    assert rec is not None and len(list(rec)) == len(XML_NAMES)
+    tags = [c.tag for c in rec]
+    assert "área" in tags and "温度" in tags and "a_b" in tags and "_1abc" in tags
+    assert "temp__C" in tags
