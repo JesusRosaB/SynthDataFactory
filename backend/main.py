@@ -14,6 +14,7 @@ from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
 from security import passwords
+from security.paths import resolve_inside, safe_name
 
 # Import GROQ (optional)
 try:
@@ -466,7 +467,7 @@ def create_app(lang: str = "es") -> FastAPI:
         if not os.path.exists(Config.DATA_DIR):
             return {"files": []}
         all_files = os.listdir(Config.DATA_DIR)
-        prefix = f"{current_user}__"
+        prefix = f"{safe_name(current_user, fallback='anon')}__"
         visible_files = [f for f in all_files if not f.startswith(".") and f.startswith(prefix)]
         visible_files = [f[len(prefix) :] for f in visible_files]
         visible_files.sort(reverse=True)
@@ -479,8 +480,12 @@ def create_app(lang: str = "es") -> FastAPI:
         description=endpoints["download"]["desc"],
     )
     def download_file(filename: str, current_user: str = Depends(get_current_user_for_download)):
-        path = os.path.join(Config.DATA_DIR, f"{current_user}__{filename}")
-        if os.path.exists(path):
+        owner = safe_name(current_user, fallback="anon")
+        try:
+            path = resolve_inside(Config.DATA_DIR, f"{owner}__{filename}")
+        except ValueError:
+            raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
+        if os.path.isfile(path):
             return FileResponse(path, filename=filename)
         raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
 

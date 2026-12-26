@@ -3,6 +3,8 @@ import csv
 import os
 import requests
 import re
+
+from security.paths import safe_name
 from abc import ABC, abstractmethod
 
 # Librerías opcionales (para que no falle si falta alguna al arrancar)
@@ -269,8 +271,9 @@ def get_sink(config: dict, sim_id: str, data_dir: str):
 
     if t == "file":
         fmt = config.get("file_format", "json")
-        owner_user = config.get("owner_user", "anon")
-        fname = os.path.join(data_dir, f"{owner_user}__{config['simulation_name']}_{sim_id}.{fmt}")
+        owner = safe_name(config.get("owner_user", "anon"), fallback="anon")
+        name = safe_name(config.get("simulation_name", ""))
+        fname = os.path.join(data_dir, f"{owner}__{name}_{sim_id}.{fmt}")
         return FileSink(fname, fmt)
     elif t == "http":
         return HttpSink(config["http_url"])
