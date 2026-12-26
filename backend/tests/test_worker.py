@@ -1,4 +1,6 @@
 import json
+import logging
+import threading
 import time
 
 import pytest
@@ -7,6 +9,7 @@ from cryptography.fernet import Fernet
 
 import worker
 from core import state
+from core import heartbeat
 from core.redaction import redact
 from tests.conftest import auth_headers
 
@@ -197,14 +200,18 @@ def test_paused_refreshes_heartbeat_and_resumes(env, monkeypatch):
 
     def sl(sec):
         sleeps.append(sec)
-        seen.append(r.hget(KEY, "hb"))
-        if len(sleeps) == 3:
+        time.sleep(0.02)
+        if state.get_status(r, SID) == "paused":
+            seen.append(float(r.hget(KEY, "hb")))
+        if len(sleeps) == 4:
             state.transition(r, SID, "running")
 
     monkeypatch.setattr(worker, "_sleep", sl)
     run(monkeypatch, StubSink(on_send=pauser), total_records=3)
     assert h(r)["status"] == "completed"
-    assert all(x is not None for x in seen[:3])
+    assert len(seen) >= 3
+    # each pause iteration refreshes hb: strictly advancing after the first observation
+    assert seen[1] > seen[0] and seen[-1] > seen[1]
 
 
 def test_hb_set_on_start(env, monkeypatch):
@@ -303,3 +310,132 @@ def test_redact_known_secret_values_and_kv():
 
 def test_redact_truncates():
     assert len(redact("x" * 1000)) == 300
+
+
+def test_redact_huge_input_fast():
+    t = time.monotonic()
+    out = redact("a" * 100_000 + "://" + "b" * 100_000)
+    assert time.monotonic() - t < 0.5 and len(out) <= 300
+
+
+# ---------- heartbeat thread ----------
+
+
+def _hb_threads():
+    return [t for t in threading.enumerate() if t.name == "sdf-heartbeat"]
+
+
+class BlockingSink(StubSink):
+    def __init__(self, gate):
+        super().__init__()
+        self.gate = gate
+        self.entered = threading.Event()
+
+    def send(self, row):
+        self.entered.set()
+        self.gate.wait(10)
+        super().send(row)
+
+
+def _blocked_run(env, monkeypatch, with_thread):
+    r, _ = env
+    monkeypatch.setenv("SDF_HEARTBEAT_STALE_SECONDS", "1")
+    if with_thread:
+        orig = heartbeat.HeartbeatThread
+        monkeypatch.setattr(worker, "HeartbeatThread", lambda g, k: orig(g, k, interval=0.1))
+    else:
+        import contextlib
+
+        monkeypatch.setattr(worker, "HeartbeatThread", lambda g, k: contextlib.nullcontext())
+    gate = threading.Event()
+    sink = BlockingSink(gate)
+    t = threading.Thread(target=run, args=(monkeypatch, sink), kwargs={"total_records": 1})
+    t.start()
+    assert sink.entered.wait(5)
+    time.sleep(2.3)  # longer than the stale threshold while the sink call is blocked
+    return gate, t
+
+
+def test_blocked_sink_not_marked_dead_with_heartbeat_thread(client, env, monkeypatch):
+    r, _ = env
+    headers = auth_headers(client)
+    gate, t = _blocked_run(env, monkeypatch, True)
+    try:
+        body = client.get("/api/simulation/all", headers=headers).json()
+        assert body[SID]["status"] == "running" and "last_error" not in body[SID]
+    finally:
+        gate.set()
+        t.join(10)
+    assert h(r)["status"] == "completed"
+    assert _hb_threads() == []
+
+
+def test_dead_worker_without_beats_still_detected(client, env, monkeypatch):
+    r, _ = env
+    headers = auth_headers(client)
+    gate, t = _blocked_run(env, monkeypatch, False)
+    try:
+        body = client.get("/api/simulation/all", headers=headers).json()
+        assert body[SID]["status"] == "error" and body[SID]["last_error"] == "worker lost"
+        assert state.get_status(r, SID) == "error"
+    finally:
+        gate.set()
+        t.join(10)
+
+
+def test_heartbeat_thread_stops_on_error_and_construction_failure(env, monkeypatch):
+    r, _ = env
+    monkeypatch.setenv("SDF_MAX_CONSECUTIVE_ERRORS", "1")
+    run(monkeypatch, StubSink(fail_all=True), total_records=3)
+    assert h(r)["status"] == "error" and _hb_threads() == []
+    r.hset(KEY, "status", "queued")
+
+    def bad(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(worker, "get_sink", bad)
+    worker.simulation_task(SID, {"total_records": 1})
+    assert _hb_threads() == []
+
+
+def test_heartbeat_thread_idempotent_and_no_resurrection(fake_redis):
+    key = "sim_status:gone"
+    ht = heartbeat.HeartbeatThread(lambda: fake_redis, key, interval=0.05)
+    ht._beat()
+    assert not fake_redis.exists(key)  # missing hash is not created
+    fake_redis.hset(key, "status", "running")
+    ht.start().start()
+    time.sleep(0.2)
+    assert fake_redis.hget(key, "hb") is not None
+    fake_redis.delete(key)
+    time.sleep(0.2)
+    assert not fake_redis.exists(key)
+    ht.stop()
+    ht.stop()
+    assert _hb_threads() == []
+
+
+def test_logs_never_contain_raw_credentials(env, monkeypatch):
+    r, _ = env
+    records = []
+
+    class H(logging.Handler):
+        def emit(self, rec):
+            records.append(rec.getMessage() + (str(rec.exc_info) if rec.exc_info else ""))
+
+    lg = logging.getLogger("sdf")
+    handler = H()
+    lg.addHandler(handler)
+    try:
+        run(monkeypatch, StubSink(fail_all=True), total_records=3)
+        r.hset(KEY, "status", "queued")
+        monkeypatch.setattr(worker, "_should_stop", lambda *a: (_ for _ in ()).throw(RuntimeError(BOOM)))
+        run(monkeypatch, StubSink(), total_records=3)
+    finally:
+        lg.removeHandler(handler)
+    text = "\n".join(records)
+    assert "unexpected failure" in text
+    assert "secretpw" not in text and "u:secretpw" not in text
+
+
+BOOM = "boom mongodb://u:secretpw@h/db"

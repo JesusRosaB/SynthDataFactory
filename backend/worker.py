@@ -10,8 +10,8 @@ from rq import Worker
 from config import Config, env_int
 from core import state
 from core.generator import generate_row
-from core.heartbeat import Heartbeat, retry_redis
-from core.redaction import describe_error
+from core.heartbeat import Heartbeat, HeartbeatThread, retry_redis
+from core.redaction import describe_error, tracebacks_enabled
 from core.sinks import get_sink
 from logging_setup import get_logger
 from redis_client import get_redis
@@ -224,6 +224,13 @@ def simulation_task(sim_id, config):
         logger.info("sim %s is no longer queued; skipping", sim_id)
         return
 
+    # keep `hb` fresh even while a blocking sink call (connect/send) runs
+    with HeartbeatThread(_r, status_key):
+        _execute(sim_id, config, start_time, total, schema)
+
+
+def _execute(sim_id, config, start_time, total, schema):
+    status_key = f"sim_status:{sim_id}"
     try:
         limit = env_int("SDF_MAX_CONSECUTIVE_ERRORS", 20)
     except ValueError:
@@ -251,7 +258,7 @@ def simulation_task(sim_id, config):
         rs.failed = True
         rs.errors += 1
         rs.last_error = describe_error(e, config)
-        logger.exception("sim %s: unexpected failure in run loop", sim_id)
+        logger.error("sim %s: unexpected failure in run loop: %s", sim_id, rs.last_error, exc_info=tracebacks_enabled())
     finally:
         try:
             sink.close()
