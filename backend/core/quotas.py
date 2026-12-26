@@ -6,7 +6,7 @@ from config import Config, env_int
 from core import state
 from security.paths import file_owner, owner_key
 
-ACTIVE_STATUSES = {"queued", "running", "paused"}
+ACTIVE_STATUSES = {"queued", "running", "paused", "stopping"}
 
 
 class QuotaError(Exception):

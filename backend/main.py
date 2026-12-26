@@ -499,7 +499,12 @@ def create_app(lang: str = "es") -> FastAPI:
     )
     def stop_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
         _check_sim_owner(sim_id, current_user, endpoints["stop"]["error_404"])
-        if not state.transition(_r(), sim_id, "stopped"):
+        # queued sims have no worker running yet: stop them directly. Running/paused ones become
+        # `stopping`; the worker sets `stopped` once the sink is closed (output file complete).
+        if not (
+            state.transition(_r(), sim_id, "stopped", {"queued"})
+            or state.transition(_r(), sim_id, "stopping", {"running", "paused"})
+        ):
             raise HTTPException(status_code=409, detail="Simulation already finished")
         return {"message": endpoints["stop"]["response"]}
 
@@ -542,14 +547,14 @@ def create_app(lang: str = "es") -> FastAPI:
         for sim_id, data in sims.items():
             # Only `running` sims are checked. A missing `hb` (sims created before heartbeats
             # existed) is never treated as stale; new sims get `hb` in the queued->running transition.
-            if data.get("status") != "running":
+            if data.get("status") not in ("running", "stopping"):
                 continue
             try:
                 hb = float(data["hb"])
             except (KeyError, ValueError):
                 continue
             if now - hb > stale_after and state.transition(
-                _r(), sim_id, "error", {"running"}, last_error="worker lost"
+                _r(), sim_id, "error", {"running", "stopping"}, last_error="worker lost"
             ):
                 data["status"] = "error"
                 data["last_error"] = "worker lost"

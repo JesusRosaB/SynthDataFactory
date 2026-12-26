@@ -18,7 +18,7 @@ def generate_row(schema: list, sensor_pool: list | None = None, step: int = 0, i
 
     for field in schema:
         # 1. Gestión de Nulos
-        if random.randint(0, 100) < (field.get("null_percentage", 0)):
+        if random.random() * 100 < (field.get("null_percentage", 0)):
             row[field["name"]] = None
             continue
 

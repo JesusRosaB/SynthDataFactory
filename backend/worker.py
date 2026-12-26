@@ -208,7 +208,13 @@ def simulation_task(sim_id, config):
     except Exception as e:
         logger.error("sim %s: credential decryption failed (%s)", sim_id, type(e).__name__)
         _fail_run(
-            sim_id, config, start_time, total, schema, "Could not decrypt credentials", {"queued", "running", "paused"}
+            sim_id,
+            config,
+            start_time,
+            total,
+            schema,
+            "Could not decrypt credentials",
+            {"queued", "running", "paused", "stopping"},
         )
         return
 
@@ -242,7 +248,7 @@ def _execute(sim_id, config, start_time, total, schema):
     except Exception as e:
         msg = "Could not configure output sink: " + describe_error(e, config)
         logger.error("sim %s: %s", sim_id, msg)
-        _fail_run(sim_id, config, start_time, total, schema, msg, {"running", "paused"})
+        _fail_run(sim_id, config, start_time, total, schema, msg, {"running", "paused", "stopping"})
         return
 
     try:
@@ -272,12 +278,16 @@ def _execute(sim_id, config, start_time, total, schema):
         extra["last_error"] = rs.last_error
     try:
         if rs.failed:
-            retry_redis(lambda: state.transition(_r(), sim_id, "error", {"running", "paused"}, **extra), _sleep)
-        else:
             retry_redis(
+                lambda: state.transition(_r(), sim_id, "error", {"running", "paused", "stopping"}, **extra), _sleep
+            )
+        else:
+            done = retry_redis(
                 lambda: state.transition(_r(), sim_id, "completed", {"running", "paused"}, current=total, **extra),
                 _sleep,
             )
+            if not done:  # stop requested: the sink is closed now, so the output is final
+                retry_redis(lambda: state.transition(_r(), sim_id, "stopped", {"stopping"}, **extra), _sleep)
     except redis.RedisError:
         logger.error("sim %s: could not persist final state", sim_id)
 

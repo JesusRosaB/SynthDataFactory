@@ -304,7 +304,8 @@ class MqttSink(DataSink):
     def __init__(self, host, port, topic):
         if not mqtt:
             raise Exception("paho-mqtt no instalado")
-        self.client = mqtt.Client()
+        version = getattr(mqtt, "CallbackAPIVersion", None)  # paho-mqtt >= 2 needs it; 1.x has no such enum
+        self.client = mqtt.Client(version.VERSION2) if version else mqtt.Client()
         self.topic = topic
         self.client.connect(host, int(port), 60)
         self.client.loop_start()

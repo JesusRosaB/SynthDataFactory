@@ -439,3 +439,45 @@ def test_logs_never_contain_raw_credentials(env, monkeypatch):
 
 
 BOOM = "boom mongodb://u:secretpw@h/db"
+
+
+def test_api_stop_midrun_is_stopped_only_after_sink_closed(env, monkeypatch, client):
+    """Stop endpoint on a running sim -> `stopping`; `stopped` appears only once the sink is closed."""
+    r, _ = env
+    headers = auth_headers(client, "alice")
+    seen = {}
+
+    def stopper(s):
+        if s.calls == 3:
+            assert client.post(f"/api/simulation/stop/{SID}", headers=headers).status_code == 200
+            seen["after_stop"] = state.get_status(r, SID)
+
+    sink = StubSink(on_send=stopper)
+    orig_close = sink.close
+
+    def close():
+        seen["at_close"] = state.get_status(r, SID)
+        orig_close()
+
+    sink.close = close
+    run(monkeypatch, sink, total_records=20)
+    assert seen == {"after_stop": "stopping", "at_close": "stopping"}
+    assert h(r)["status"] == "stopped" and sink.closed == 1
+    assert hist(r)["status"] == "stopped" and hist(r)["completed_records"] == 3
+
+
+def test_stop_queued_goes_straight_to_stopped_and_stale_stopping_resolves(client, fake_redis):
+    headers = auth_headers(client, "alice")
+    fake_redis.hset(
+        "sim_status:q1", mapping={"owner": "alice", "name": "n", "status": "queued", "total": 1, "current": 0}
+    )
+    state.register_sim(fake_redis, "alice", "q1")
+    assert client.post("/api/simulation/stop/q1", headers=headers).status_code == 200
+    assert state.get_status(fake_redis, "q1") == "stopped"
+    # dead worker: a `stopping` sim with a stale heartbeat resolves to error, not stuck forever
+    fake_redis.hset(
+        "sim_status:s2",
+        mapping={"owner": "alice", "name": "n", "status": "stopping", "hb": time.time() - 3600},
+    )
+    state.register_sim(fake_redis, "alice", "s2")
+    assert client.get("/api/simulation/all", headers=headers).json()["s2"]["status"] == "error"

@@ -4,8 +4,10 @@ TERMINAL = {"completed", "stopped", "error"}
 
 ALLOWED = {
     "queued": {"running", "stopped", "error"},
-    "running": {"paused", "stopped", "completed", "error"},
-    "paused": {"running", "stopped", "error"},
+    "running": {"paused", "stopping", "stopped", "completed", "error"},
+    "paused": {"running", "stopping", "stopped", "error"},
+    # stop requested: the worker moves it to `stopped` only after the sink is flushed and closed
+    "stopping": {"stopped", "error"},
 }
 
 
