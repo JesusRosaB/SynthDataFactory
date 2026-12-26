@@ -1,0 +1,70 @@
+# Security notes
+
+SynthDataFactory is a test-data generator meant to run on a trusted network. Phase 1 hardened the
+obvious attack surface; this document states what is protected and, just as important, what is not.
+
+## What is implemented
+
+- **Passwords**: hashed with argon2id (`argon2-cffi`); legacy hashes are re-hashed on successful login.
+- **Secrets at rest**: sink credentials (DB passwords, URIs, tokens) are Fernet-encrypted before they are
+  stored in Redis or put in the RQ job payload, and decrypted only inside the worker.
+  The key comes from `SDF_SECRET_KEY`, or is generated on first start and stored in
+  `${DATA_DIR}/.sdf_secret_key` (shared by API and worker through the `data_output` mount; the dotfile is
+  not listed and not downloadable).
+- **SSRF**: HTTP sink targets are validated (scheme, ambiguous URL parsing, literal/decimal/hex IPs,
+  resolved addresses). Link-local and cloud-metadata addresses (169.254.0.0/16, fe80::/10) are always rejected; loopback and private
+  ranges (127/8, RFC1918, 100.64/10, ::1, fc00::/7) are allowed by default (local test targets) and rejected
+  when `SDF_BLOCK_PRIVATE_TARGETS=true`. Enable it on any shared deployment. Redirects are not followed and the host is re-resolved
+  before every send.
+- **Downloads**: the frontend requests a single-use token (`POST /api/files/download-token/{file}`, valid
+  60 s, bound to user + file) and downloads with `?dl=<token>`. The long-lived auth token never appears in a URL.
+- **Path safety**: user/simulation names are sanitised and every file path is resolved inside the data dir.
+- **Rate limiting** (Redis fixed window): login (per IP + account, per minute), registration (per IP, per
+  hour), download tokens (per user, per minute).
+- **Quotas**: max records, devices, concurrent simulations and storage per user.
+- **Redis** requires a password (`REDIS_PASSWORD`, mandatory in `docker-compose.yml`) and is not published
+  on a host port.
+- **Logging**: driver errors are redacted; tracebacks are only logged when `SDF_LOG_TRACEBACKS` is truthy.
+
+## Environment variables
+
+Set them in `.env` (never commit it). Empty means default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `REDIS_PASSWORD` | required | Redis `requirepass` and client password |
+| `SDF_SECRET_KEY` | auto-generated file | Fernet key for secrets at rest |
+| `SDF_SECRET_KEY_FILE` | `${DATA_DIR}/.sdf_secret_key` | Where the generated key is stored |
+| `GROQ_API_KEY` | empty | AI schema generation |
+| `AUTH_TOKEN_TTL_SECONDS` | 604800 | Login token lifetime |
+| `SDF_BLOCK_PRIVATE_TARGETS` | false | Also reject RFC1918/private HTTP sink targets |
+| `SDF_MAX_RECORDS` | 10000000 | Records per simulation |
+| `SDF_MAX_DEVICES` | 10000 | Devices per simulation |
+| `SDF_MAX_CONCURRENT_PER_USER` | 5 | Active simulations per user |
+| `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user |
+| `SDF_JOB_TIMEOUT_SECONDS` | 86400 | RQ job timeout |
+| `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Sink errors in a row before the run fails |
+| `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Running sim without heartbeat is marked lost |
+| `SDF_LOGIN_RATE_LIMIT` / `SDF_REGISTER_RATE_LIMIT` / `SDF_DOWNLOAD_TOKEN_RATE_LIMIT` | 5 / 10 / 60 | Requests per window |
+| `SDF_LOG_LEVEL`, `SDF_LOG_TRACEBACKS` | INFO, off | Logging |
+
+## Secret key: back it up
+
+If the key is lost or replaced, stored sink credentials and any queued jobs can no longer be decrypted.
+Back up `data_output/.sdf_secret_key` (or keep `SDF_SECRET_KEY` in your secret manager). Do not delete the
+`data_output` directory while jobs are queued.
+
+## NOT guaranteed
+
+- **CSV formula injection**: generated values starting with `=`, `+`, `-`, `@` are written as-is; opening a
+  CSV in a spreadsheet can evaluate them. Generated data is synthetic, but user-defined choices are not escaped.
+- **SSRF / DNS rebinding**: the host is re-resolved before each request, which narrows but does not close the
+  time-of-check/time-of-use window. NAT64/6to4 forms are not unwrapped. `HTTP_PROXY`/`HTTPS_PROXY` environment
+  variables are honoured by `requests` and would bypass the validated target; do not set them on the worker.
+- **Other sinks** (Postgres, MySQL, MongoDB, Kafka, RabbitMQ, MQTT) connect to whatever host the user gives;
+  the SSRF filter applies to the HTTP sink only. Run the stack where egress is restricted if that matters.
+- **Redis password in process arguments**: it is passed on the `redis-server` command line, so it is visible
+  in `docker inspect` and the container's process list (and `redis-cli -a` exposes it in argv).
+- **No TLS**: the compose stack serves plain HTTP; put a TLS-terminating proxy in front for anything beyond localhost.
+- Auth tokens live in Redis for `AUTH_TOKEN_TTL_SECONDS`; there is no per-device session management.
+- Simulation state and per-user indexes in Redis do not expire automatically.

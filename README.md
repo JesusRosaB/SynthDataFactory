@@ -102,6 +102,17 @@ Documentación IA:
 - `AI_ASSISTANT.md` (ES)
 - `AI_ASSISTANT.en.md` (EN)
 
+## 🔒 Configuración / Seguridad
+
+Copia las variables a un fichero `.env` (no lo subas a git). Ver [docs/SECURITY.md](docs/SECURITY.md) para el detalle.
+
+- **`REDIS_PASSWORD`** es obligatoria: `docker-compose` no arranca sin ella (Redis usa `requirepass`).
+- Los secretos de los sinks (contraseñas, URIs) se cifran con Fernet. La clave sale de `SDF_SECRET_KEY` o se genera en `data_output/.sdf_secret_key`. **Haz copia de esa clave**: si se pierde, los secretos guardados no se pueden descifrar.
+- Variables opcionales: `SDF_BLOCK_PRIVATE_TARGETS`, `SDF_MAX_RECORDS`, `SDF_MAX_DEVICES`, `SDF_MAX_CONCURRENT_PER_USER`, `SDF_MAX_USER_STORAGE_MB`, `SDF_JOB_TIMEOUT_SECONDS`, `SDF_MAX_CONSECUTIVE_ERRORS`, `SDF_HEARTBEAT_STALE_SECONDS`, `SDF_LOG_LEVEL`.
+- **Descargas**: el botón de descarga pide un token de un solo uso (60 s, ligado a usuario y fichero) y descarga con `?dl=<token>`; el token de sesión nunca va en la URL.
+- Login, registro y tokens de descarga tienen límite de peticiones.
+- Limitaciones conocidas (inyección de fórmulas en CSV, DNS rebinding, proxies por entorno): ver `docs/SECURITY.md`.
+
 ---
 
 ## 📖 Guía de Uso
