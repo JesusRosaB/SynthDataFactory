@@ -44,9 +44,15 @@ Set them in `.env` (never commit it). Empty means default.
 | `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user |
 | `SDF_JOB_TIMEOUT_SECONDS` | 86400 | RQ job timeout |
 | `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Sink errors in a row before the run fails |
-| `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Running sim without heartbeat is marked lost |
+| `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Running/stopping sim without heartbeat is marked lost |
 | `SDF_LOGIN_RATE_LIMIT` / `SDF_REGISTER_RATE_LIMIT` / `SDF_DOWNLOAD_TOKEN_RATE_LIMIT` | 5 / 10 / 60 | Requests per window |
 | `SDF_LOG_LEVEL`, `SDF_LOG_TRACEBACKS` | INFO, off | Logging |
+
+## Simulation states
+
+`queued -> running <-> paused -> completed | error | stopped`. Stopping a running or paused simulation first
+sets `stopping`; `stopped` appears only after the worker has flushed and closed the output, so a file shown as
+`stopped` is complete and downloadable. Queued simulations stop immediately.
 
 ## Secret key: back it up
 
