@@ -176,3 +176,15 @@ def test_encrypt_failure_leaves_no_ghost_sim(env, monkeypatch, fake_redis):
     assert r.status_code >= 400
     assert "detail" in r.json()
     assert fake_redis.keys("sim_status:*") == []
+
+
+def test_empty_weights_treated_as_absent(env):
+    f = {"name": "c", "type": "choice", "options": ["a", "b"], "weights": []}
+    assert post(env, schema_fields=[f]).status_code == 200
+
+
+def test_non_finite_weights_rejected():
+    import main
+
+    with pytest.raises(ValidationError, match="finite"):
+        main.FieldSchema(name="c", type="choice", options=["a", "b"], weights=[float("inf"), 1])

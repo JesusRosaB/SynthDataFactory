@@ -1,6 +1,7 @@
 import uuid
 import os
 import json
+import math
 import logging
 import unicodedata
 import hashlib
@@ -19,6 +20,7 @@ from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
 from core import quotas
+from core.ai_schema import normalize_ai_field
 from security import passwords, ratelimit, secretbox, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
 
@@ -98,6 +100,10 @@ class FieldSchema(BaseModel):
 
     @model_validator(mode="after")
     def _check_shape(self):
+        if self.weights is not None and len(self.weights) == 0:
+            self.weights = None  # the UI sends [] when the weights box is cleared
+        if self.weights is not None and not all(math.isfinite(w) for w in self.weights):
+            raise ValueError(f"field {self.name!r}: weights must be finite")
         if self.type == "choice":
             if not self.options:
                 raise ValueError(f"field {self.name!r}: 'choice' requires non-empty options")
@@ -808,7 +814,7 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
                 suggested_sink_config = {}
 
             return AISchemaResponse(
-                schema_fields=schema_data["schema_fields"],
+                schema_fields=[normalize_ai_field(f) for f in schema_data["schema_fields"]],
                 simulation_name=schema_data.get("simulation_name", "AI_Generated_Simulation"),
                 suggested_records=schema_data.get("suggested_records", 100),
                 suggested_target_type=suggested_target,
