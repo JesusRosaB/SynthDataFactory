@@ -1,14 +1,16 @@
 import time
-import redis
 import json
 from datetime import datetime
-from rq import Worker, Queue
+from rq import Worker
 from config import Config
 from core.generator import generate_row
 from core.sinks import get_sink
+from redis_client import get_redis
 
-# Conexión a Redis
-redis_conn = redis.Redis(host=Config.REDIS_HOST, port=Config.REDIS_PORT)
+
+def _r():
+    return get_redis()
+
 
 def smart_sleep(seconds, status_key):
     """
@@ -20,18 +22,18 @@ def smart_sleep(seconds, status_key):
     while waited < seconds:
         # Chequeo rápido a Redis
         try:
-            current_status = redis_conn.hget(status_key, "status")
+            current_status = _r().hget(status_key, "status")
             if current_status:
-                status = current_status.decode('utf-8')
+                status = current_status.decode("utf-8")
                 if status == "stopped":
                     return True  # Orden de parada recibida
                 elif status == "paused":
                     # Esperar hasta que se reanude o se detenga
                     while True:
                         time.sleep(0.5)
-                        current_status = redis_conn.hget(status_key, "status")
+                        current_status = _r().hget(status_key, "status")
                         if current_status:
-                            new_status = current_status.decode('utf-8')
+                            new_status = current_status.decode("utf-8")
                             if new_status == "running":
                                 break  # Reanudar
                             elif new_status == "stopped":
@@ -42,6 +44,7 @@ def smart_sleep(seconds, status_key):
         time.sleep(step)
         waited += step
     return False
+
 
 def simulation_task(sim_id, config):
     print(f"Worker: Iniciando simulación {sim_id}...")
@@ -54,30 +57,31 @@ def simulation_task(sim_id, config):
     except Exception as e:
         print(f"Error fatal configurando Sink: {e}")
         # Marcar como error en Redis para que la UI se entere
-        redis_conn.hset(f"sim_status:{sim_id}", "status", "error")
+        _r().hset(f"sim_status:{sim_id}", "status", "error")
         return
 
     # 2. Leer configuración
-    total = config.get('total_records', 100)
-    delay = config.get('delay_seconds', 0)
-    schema = config.get('schema_fields', [])
-    
+    total = config.get("total_records", 100)
+    delay = config.get("delay_seconds", 0)
+    schema = config.get("schema_fields", [])
+
     # Lógica Multi-Sensor
-    device_count = config.get('device_count', 1)
+    device_count = config.get("device_count", 1)
     sensor_pool = []
     if device_count > 1:
         import uuid
-        sensor_pool = [f"SENSOR_{str(i+1).zfill(3)}_{str(uuid.uuid4())[:4]}" for i in range(device_count)]
+
+        sensor_pool = [f"SENSOR_{str(i + 1).zfill(3)}_{str(uuid.uuid4())[:4]}" for i in range(device_count)]
 
     # 3. Inicializar estado
     status_key = f"sim_status:{sim_id}"
-    redis_conn.hset(status_key, mapping={"status": "running", "total": total, "current": 0})
+    _r().hset(status_key, mapping={"status": "running", "total": total, "current": 0})
 
     # 4. BUCLE PRINCIPAL
     for i in range(total):
         # A) Chequeo de Parada/Pausa antes de generar
         try:
-            current_status = redis_conn.hget(status_key, "status").decode('utf-8')
+            current_status = _r().hget(status_key, "status").decode("utf-8")
         except Exception as e:
             print(f"Worker: Error leyendo estado Redis en registro {i}: {e}")
             current_status = "running"
@@ -90,7 +94,7 @@ def simulation_task(sim_id, config):
             while True:
                 time.sleep(0.5)
                 try:
-                    current_status = redis_conn.hget(status_key, "status").decode('utf-8')
+                    current_status = _r().hget(status_key, "status").decode("utf-8")
                 except Exception as e:
                     print(f"Worker: Error leyendo estado Redis durante pausa: {e}")
                     current_status = "paused"
@@ -111,11 +115,11 @@ def simulation_task(sim_id, config):
             print(f"Error generando/enviando fila: {e}")
             # Si falla el envío, no paramos todo, pero lo logueamos
             continue
-        
+
         # C) Actualizar progreso (cada 10 o al final)
         if i % 10 == 0 or i == total - 1:
-            redis_conn.hset(status_key, "current", i + 1)
-        
+            _r().hset(status_key, "current", i + 1)
+
         # D) SMART SLEEP (La magia para que pare rápido)
         if delay > 0:
             should_stop = smart_sleep(delay, status_key)
@@ -129,17 +133,17 @@ def simulation_task(sim_id, config):
         sink.close()
     except Exception as e:
         print(f"Error cerrando sink: {e}")
-    
+
     # Solo marcamos como completado si no fue parado manualmente
     try:
-        final_status = redis_conn.hget(status_key, "status").decode('utf-8')
-        final_current = int(redis_conn.hget(status_key, "current").decode('utf-8'))
+        final_status = _r().hget(status_key, "status").decode("utf-8")
+        final_current = int(_r().hget(status_key, "current").decode("utf-8"))
     except Exception as e:
         print(f"Worker: Error leyendo estado final de Redis: {e}")
         final_status = "error"
         final_current = 0
     if final_status != "stopped" and final_status != "error":
-        redis_conn.hset(status_key, mapping={"status": "completed", "current": total})
+        _r().hset(status_key, mapping={"status": "completed", "current": total})
 
     # 6. Guardar en histórico
     end_time = datetime.utcnow()
@@ -147,29 +151,32 @@ def simulation_task(sim_id, config):
 
     history_entry = {
         "sim_id": sim_id,
-        "owner_user": config.get('owner_user', ''),
-        "name": config.get('simulation_name', 'Unknown'),
+        "owner_user": config.get("owner_user", ""),
+        "name": config.get("simulation_name", "Unknown"),
         "status": final_status,
         "total_records": total,
         "completed_records": final_current if final_status == "stopped" else total,
-        "target_type": config.get('target_type', 'file'),
-        "file_format": config.get('file_format', 'json') if config.get('target_type') == 'file' else config.get('target_type', 'unknown'),
+        "target_type": config.get("target_type", "file"),
+        "file_format": config.get("file_format", "json")
+        if config.get("target_type") == "file"
+        else config.get("target_type", "unknown"),
         "start_time": start_time.isoformat(),
         "end_time": end_time.isoformat(),
         "duration_seconds": round(duration_seconds, 2),
-        "schema_field_count": len(schema)
+        "schema_field_count": len(schema),
     }
 
     # Guardar en Redis como lista ordenada (últimas 100 simulaciones)
-    redis_conn.lpush("sim_history", json.dumps(history_entry))
-    redis_conn.ltrim("sim_history", 0, 99)  # Mantener solo las últimas 100
+    _r().lpush("sim_history", json.dumps(history_entry))
+    _r().ltrim("sim_history", 0, 99)  # Mantener solo las últimas 100
 
     # También guardar con TTL de 7 días
-    redis_conn.setex(f"sim_history:{sim_id}", 604800, json.dumps(history_entry))  # 7 días
+    _r().setex(f"sim_history:{sim_id}", 604800, json.dumps(history_entry))  # 7 días
 
     print(f"Worker: Simulación {sim_id} liberada.")
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     print("Iniciando Worker de Mega Simulator...")
-    worker = Worker(['default'], connection=redis_conn)
+    worker = Worker(["default"], connection=_r())
     worker.work()

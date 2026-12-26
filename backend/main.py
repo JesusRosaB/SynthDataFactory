@@ -1,5 +1,4 @@
 import uuid
-import redis
 import os
 import json
 import hashlib
@@ -12,6 +11,7 @@ from typing import List, Optional, Dict, Any
 from rq import Queue
 from config import Config
 from worker import simulation_task
+from redis_client import get_redis
 from i18n import TEXTS
 
 # Import GROQ (optional)
@@ -20,27 +20,38 @@ try:
 except ImportError:
     Groq = None
 
-redis_conn = redis.Redis(host=Config.REDIS_HOST, port=Config.REDIS_PORT)
-q = Queue(connection=redis_conn)
+
+def _r():
+    return get_redis()
+
+
+def _q():
+    return Queue(connection=get_redis())
+
 
 class FieldSchema(BaseModel):
     name: str = Field(..., description="Nombre del campo / Field Name", example="temperature")
-    type: str = Field(..., description="Tipo de dato / Data Type (integer, float, categorical, city...)", example="float")
+    type: str = Field(
+        ..., description="Tipo de dato / Data Type (integer, float, categorical, city...)", example="float"
+    )
     options: Optional[List[str]] = Field(None, description="Opciones para 'categorical' / Options for 'categorical'")
     weights: Optional[List[float]] = Field(None, description="Pesos probabilísticos / Probabilistic weights")
     min: Optional[float] = Field(None, description="Valor mínimo / Min value")
     max: Optional[float] = Field(None, description="Valor máximo / Max value")
     null_percentage: int = Field(0, description="% Nulos / % Nulls", ge=0, le=100)
 
+
 class SimConfig(BaseModel):
     simulation_name: str = Field(..., description="Nombre de simulación / Simulation Name")
     total_records: int = Field(..., description="Total registros / Total records", gt=0)
     delay_seconds: float = Field(0, description="Retraso (segundos) / Delay (seconds)", ge=0)
     device_count: int = Field(1, description="Cantidad dispositivos / Device count", gt=0)
-    
-    target_type: str = Field(..., description="Destino (file, mqtt, kafka, http, rabbitmq, postgres, mongodb, mysql) / Target type")
-    file_format: Optional[str] = Field('json', description="Formato de archivo / File format")
-    
+
+    target_type: str = Field(
+        ..., description="Destino (file, mqtt, kafka, http, rabbitmq, postgres, mongodb, mysql) / Target type"
+    )
+    file_format: Optional[str] = Field("json", description="Formato de archivo / File format")
+
     mqtt_host: Optional[str] = Field(None, description="MQTT Host")
     mqtt_port: Optional[int] = Field(1883, description="MQTT Port")
     mqtt_topic: Optional[str] = Field(None, description="MQTT Topic")
@@ -67,18 +78,27 @@ class SimConfig(BaseModel):
 
     schema_fields: List[FieldSchema] = Field(..., description="Esquema de campos / Field Schema")
 
+
 class SimulationResponse(BaseModel):
     message: str
     sim_id: str
 
+
 class StopResponse(BaseModel):
     message: str
+
 
 class FileListResponse(BaseModel):
     files: List[str]
 
+
 class AISchemaRequest(BaseModel):
-    description: str = Field(..., description="Descripción de los datos a simular / Description of data to simulate", example="Sensores IoT de temperatura y humedad")
+    description: str = Field(
+        ...,
+        description="Descripción de los datos a simular / Description of data to simulate",
+        example="Sensores IoT de temperatura y humedad",
+    )
+
 
 class AISchemaResponse(BaseModel):
     schema_fields: List[FieldSchema]
@@ -87,28 +107,35 @@ class AISchemaResponse(BaseModel):
     suggested_target_type: Optional[str] = None
     suggested_sink_config: Optional[Dict[str, Any]] = None
 
+
 class AuthRegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=8, max_length=128)
 
+
 class AuthLoginRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     password: str = Field(..., min_length=8, max_length=128)
+
 
 class AuthResponse(BaseModel):
     message: str
     token: str
     username: str
 
+
 class AuthMeResponse(BaseModel):
     username: str
+
 
 def _hash_password(password: str, salt: str) -> str:
     return hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
 
+
 def _sanitize_username(username: str) -> str:
     normalized = "".join(ch for ch in username.strip().lower() if ch.isalnum() or ch in ("_", "-"))
     return normalized
+
 
 def _extract_token(authorization: Optional[str]) -> Optional[str]:
     if not authorization:
@@ -118,25 +145,28 @@ def _extract_token(authorization: Optional[str]) -> Optional[str]:
         return parts[1].strip()
     return None
 
+
 def _resolve_user_from_token(token: Optional[str]) -> str:
     if not token:
         raise HTTPException(status_code=401, detail="Missing authentication token")
-    username_raw = redis_conn.get(f"auth_token:{token}")
+    username_raw = _r().get(f"auth_token:{token}")
     if not username_raw:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
     return username_raw.decode("utf-8")
+
 
 def get_current_user(authorization: Optional[str] = Header(None, alias="Authorization")) -> str:
     token = _extract_token(authorization)
     return _resolve_user_from_token(token)
 
+
 def get_current_user_for_download(
-    token: Optional[str] = Query(None),
-    authorization: Optional[str] = Header(None, alias="Authorization")
+    token: Optional[str] = Query(None), authorization: Optional[str] = Header(None, alias="Authorization")
 ) -> str:
     bearer_token = _extract_token(authorization)
     resolved_token = bearer_token or token
     return _resolve_user_from_token(resolved_token)
+
 
 def create_app(lang: str = "es") -> FastAPI:
     """
@@ -145,9 +175,9 @@ def create_app(lang: str = "es") -> FastAPI:
     t = TEXTS.get(lang, TEXTS["es"])
     meta = t["meta"]
     endpoints = t["endpoints"]
-    
+
     tags_metadata = meta["tags"]
-    
+
     tag_sim = tags_metadata[0]["name"]
     tag_files = tags_metadata[1]["name"]
 
@@ -159,171 +189,207 @@ def create_app(lang: str = "es") -> FastAPI:
         license_info={"name": "MIT", "url": "https://opensource.org/licenses/MIT"},
         openapi_tags=tags_metadata,
         docs_url="/docs",
-        redoc_url="/redoc"
+        redoc_url="/redoc",
     )
 
-    @app.post("/api/auth/register", response_model=AuthResponse, tags=["Authentication"],
-              summary="Registrar usuario / Register user")
+    @app.post(
+        "/api/auth/register",
+        response_model=AuthResponse,
+        tags=["Authentication"],
+        summary="Registrar usuario / Register user",
+    )
     def register_user(payload: AuthRegisterRequest):
         username = _sanitize_username(payload.username)
         if len(username) < 3:
             raise HTTPException(status_code=400, detail="Invalid username")
 
         user_key = f"user:{username}"
-        if redis_conn.exists(user_key):
+        if _r().exists(user_key):
             raise HTTPException(status_code=409, detail="User already exists")
 
         salt = secrets.token_hex(16)
         pwd_hash = _hash_password(payload.password, salt)
-        redis_conn.hset(user_key, mapping={
-            "username": username,
-            "salt": salt,
-            "password_hash": pwd_hash,
-            "created_at": datetime.utcnow().isoformat()
-        })
+        _r().hset(
+            user_key,
+            mapping={
+                "username": username,
+                "salt": salt,
+                "password_hash": pwd_hash,
+                "created_at": datetime.utcnow().isoformat(),
+            },
+        )
 
         token = secrets.token_urlsafe(32)
-        redis_conn.setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
+        _r().setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
         return {"message": "User registered", "token": token, "username": username}
 
-    @app.post("/api/auth/login", response_model=AuthResponse, tags=["Authentication"],
-              summary="Iniciar sesión / Login")
+    @app.post("/api/auth/login", response_model=AuthResponse, tags=["Authentication"], summary="Iniciar sesión / Login")
     def login_user(payload: AuthLoginRequest):
         username = _sanitize_username(payload.username)
         user_key = f"user:{username}"
-        if not redis_conn.exists(user_key):
+        if not _r().exists(user_key):
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
-        user_data = redis_conn.hgetall(user_key)
+        user_data = _r().hgetall(user_key)
         salt = user_data.get(b"salt", b"").decode("utf-8")
         stored_hash = user_data.get(b"password_hash", b"").decode("utf-8")
         if _hash_password(payload.password, salt) != stored_hash:
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         token = secrets.token_urlsafe(32)
-        redis_conn.setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
+        _r().setex(f"auth_token:{token}", Config.AUTH_TOKEN_TTL_SECONDS, username)
         return {"message": "Login successful", "token": token, "username": username}
 
-    @app.post("/api/auth/logout", tags=["Authentication"],
-              summary="Cerrar sesión / Logout")
+    @app.post("/api/auth/logout", tags=["Authentication"], summary="Cerrar sesión / Logout")
     def logout_user(authorization: Optional[str] = Header(None, alias="Authorization")):
         token = _extract_token(authorization)
         if token:
-            redis_conn.delete(f"auth_token:{token}")
+            _r().delete(f"auth_token:{token}")
         return {"message": "Logged out"}
 
-    @app.get("/api/auth/me", response_model=AuthMeResponse, tags=["Authentication"],
-             summary="Usuario actual / Current user")
+    @app.get(
+        "/api/auth/me", response_model=AuthMeResponse, tags=["Authentication"], summary="Usuario actual / Current user"
+    )
     def auth_me(current_user: str = Depends(get_current_user)):
         return {"username": current_user}
 
-    @app.post("/api/simulation/start", response_model=SimulationResponse, tags=[tag_sim],
-              summary=endpoints["start"]["summary"], description=endpoints["start"]["desc"])
+    @app.post(
+        "/api/simulation/start",
+        response_model=SimulationResponse,
+        tags=[tag_sim],
+        summary=endpoints["start"]["summary"],
+        description=endpoints["start"]["desc"],
+    )
     def start_simulation(config: SimConfig, current_user: str = Depends(get_current_user)):
         sim_id = str(uuid.uuid4())[:8]
-        
-        redis_conn.hset(f"sim_status:{sim_id}", mapping={
-            "owner": current_user,
-            "name": config.simulation_name,
-            "status": "queued",
-            "total": config.total_records,
-            "current": 0
-        })
+
+        _r().hset(
+            f"sim_status:{sim_id}",
+            mapping={
+                "owner": current_user,
+                "name": config.simulation_name,
+                "status": "queued",
+                "total": config.total_records,
+                "current": 0,
+            },
+        )
 
         config_payload = config.dict()
         config_payload["owner_user"] = current_user
-        q.enqueue(simulation_task, sim_id, config_payload, job_timeout=-1)
-        
+        _q().enqueue(simulation_task, sim_id, config_payload, job_timeout=-1)
+
         return {"message": endpoints["start"]["response"], "sim_id": sim_id}
 
-    @app.post("/api/simulation/stop/{sim_id}", response_model=StopResponse, tags=[tag_sim],
-              summary=endpoints["stop"]["summary"], description=endpoints["stop"]["desc"])
+    @app.post(
+        "/api/simulation/stop/{sim_id}",
+        response_model=StopResponse,
+        tags=[tag_sim],
+        summary=endpoints["stop"]["summary"],
+        description=endpoints["stop"]["desc"],
+    )
     def stop_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
         key = f"sim_status:{sim_id}"
-        if redis_conn.exists(key):
-            owner_raw = redis_conn.hget(key, "owner")
+        if _r().exists(key):
+            owner_raw = _r().hget(key, "owner")
             owner = owner_raw.decode("utf-8") if owner_raw else ""
             if owner != current_user:
                 raise HTTPException(status_code=403, detail="Forbidden")
-            redis_conn.hset(key, "status", "stopped")
+            _r().hset(key, "status", "stopped")
             return {"message": endpoints["stop"]["response"]}
         raise HTTPException(status_code=404, detail=endpoints["stop"]["error_404"])
 
-    @app.post("/api/simulation/pause/{sim_id}", response_model=StopResponse, tags=[tag_sim],
-              summary="Pausar simulación / Pause simulation",
-              description="Pausa temporalmente una simulación en ejecución / Temporarily pauses a running simulation")
+    @app.post(
+        "/api/simulation/pause/{sim_id}",
+        response_model=StopResponse,
+        tags=[tag_sim],
+        summary="Pausar simulación / Pause simulation",
+        description="Pausa temporalmente una simulación en ejecución / Temporarily pauses a running simulation",
+    )
     def pause_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
         key = f"sim_status:{sim_id}"
-        if redis_conn.exists(key):
-            owner_raw = redis_conn.hget(key, "owner")
+        if _r().exists(key):
+            owner_raw = _r().hget(key, "owner")
             owner = owner_raw.decode("utf-8") if owner_raw else ""
             if owner != current_user:
                 raise HTTPException(status_code=403, detail="Forbidden")
-            current_status = redis_conn.hget(key, "status")
-            if current_status and current_status.decode('utf-8') == "running":
-                redis_conn.hset(key, "status", "paused")
+            current_status = _r().hget(key, "status")
+            if current_status and current_status.decode("utf-8") == "running":
+                _r().hset(key, "status", "paused")
                 return {"message": "Simulation paused successfully"}
             else:
                 raise HTTPException(status_code=400, detail="Simulation is not running")
         raise HTTPException(status_code=404, detail="Simulation not found")
 
-    @app.post("/api/simulation/resume/{sim_id}", response_model=StopResponse, tags=[tag_sim],
-              summary="Reanudar simulación / Resume simulation",
-              description="Reanuda una simulación pausada / Resumes a paused simulation")
+    @app.post(
+        "/api/simulation/resume/{sim_id}",
+        response_model=StopResponse,
+        tags=[tag_sim],
+        summary="Reanudar simulación / Resume simulation",
+        description="Reanuda una simulación pausada / Resumes a paused simulation",
+    )
     def resume_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
         key = f"sim_status:{sim_id}"
-        if redis_conn.exists(key):
-            owner_raw = redis_conn.hget(key, "owner")
+        if _r().exists(key):
+            owner_raw = _r().hget(key, "owner")
             owner = owner_raw.decode("utf-8") if owner_raw else ""
             if owner != current_user:
                 raise HTTPException(status_code=403, detail="Forbidden")
-            current_status = redis_conn.hget(key, "status")
-            if current_status and current_status.decode('utf-8') == "paused":
-                redis_conn.hset(key, "status", "running")
+            current_status = _r().hget(key, "status")
+            if current_status and current_status.decode("utf-8") == "paused":
+                _r().hset(key, "status", "running")
                 return {"message": "Simulation resumed successfully"}
             else:
                 raise HTTPException(status_code=400, detail="Simulation is not paused")
         raise HTTPException(status_code=404, detail="Simulation not found")
 
-    @app.get("/api/simulation/all", tags=[tag_sim],
-             summary=endpoints["all"]["summary"], description=endpoints["all"]["desc"])
+    @app.get(
+        "/api/simulation/all", tags=[tag_sim], summary=endpoints["all"]["summary"], description=endpoints["all"]["desc"]
+    )
     def get_all_status(current_user: str = Depends(get_current_user)):
-        keys = redis_conn.keys("sim_status:*")
+        keys = _r().keys("sim_status:*")
         results = {}
         for key in keys:
-            k_str = key.decode('utf-8')
+            k_str = key.decode("utf-8")
             sid = k_str.split(":")[1]
-            data = redis_conn.hgetall(k_str)
+            data = _r().hgetall(k_str)
             owner = data.get(b"owner", b"").decode("utf-8")
             if owner != current_user:
                 continue
-            results[sid] = {k.decode('utf-8'): v.decode('utf-8') for k, v in data.items() if k.decode('utf-8') != "owner"}
+            results[sid] = {
+                k.decode("utf-8"): v.decode("utf-8") for k, v in data.items() if k.decode("utf-8") != "owner"
+            }
         return results
 
-    @app.get("/api/simulation/history", tags=[tag_sim],
-             summary="Obtener histórico de simulaciones / Get simulation history",
-             description="Retorna las últimas 100 simulaciones completadas / Returns last 100 completed simulations")
+    @app.get(
+        "/api/simulation/history",
+        tags=[tag_sim],
+        summary="Obtener histórico de simulaciones / Get simulation history",
+        description="Retorna las últimas 100 simulaciones completadas / Returns last 100 completed simulations",
+    )
     def get_simulation_history(current_user: str = Depends(get_current_user)):
-        history_items = redis_conn.lrange("sim_history", 0, 99)
+        history_items = _r().lrange("sim_history", 0, 99)
         history = []
         for item in history_items:
             try:
-                parsed = json.loads(item.decode('utf-8'))
+                parsed = json.loads(item.decode("utf-8"))
                 if parsed.get("owner_user") == current_user:
                     history.append(parsed)
             except:
                 continue
         return {"history": history}
 
-    @app.get("/api/simulation/stats", tags=[tag_sim],
-             summary="Obtener estadísticas agregadas / Get aggregated statistics",
-             description="Calcula métricas del histórico de simulaciones / Calculates metrics from simulation history")
+    @app.get(
+        "/api/simulation/stats",
+        tags=[tag_sim],
+        summary="Obtener estadísticas agregadas / Get aggregated statistics",
+        description="Calcula métricas del histórico de simulaciones / Calculates metrics from simulation history",
+    )
     def get_simulation_stats(current_user: str = Depends(get_current_user)):
-        history_items = redis_conn.lrange("sim_history", 0, 99)
+        history_items = _r().lrange("sim_history", 0, 99)
         history = []
         for item in history_items:
             try:
-                parsed = json.loads(item.decode('utf-8'))
+                parsed = json.loads(item.decode("utf-8"))
                 if parsed.get("owner_user") == current_user:
                     history.append(parsed)
             except:
@@ -336,36 +402,38 @@ def create_app(lang: str = "es") -> FastAPI:
                 "avg_duration": 0,
                 "by_status": {},
                 "by_format": {},
-                "recent_activity": []
+                "recent_activity": [],
             }
 
         # Calcular estadísticas
         total_simulations = len(history)
-        total_records = sum(item.get('completed_records', 0) for item in history)
-        total_duration = sum(item.get('duration_seconds', 0) for item in history)
+        total_records = sum(item.get("completed_records", 0) for item in history)
+        total_duration = sum(item.get("duration_seconds", 0) for item in history)
         avg_duration = round(total_duration / total_simulations, 2) if total_simulations > 0 else 0
 
         # Distribución por estado
         by_status = {}
         for item in history:
-            status = item.get('status', 'unknown')
+            status = item.get("status", "unknown")
             by_status[status] = by_status.get(status, 0) + 1
 
         # Distribución por formato
         by_format = {}
         for item in history:
-            fmt = item.get('file_format', 'unknown')
+            fmt = item.get("file_format", "unknown")
             by_format[fmt] = by_format.get(fmt, 0) + 1
 
         # Actividad reciente (últimas 10)
         recent_activity = []
         for item in history[:10]:
-            recent_activity.append({
-                "name": item.get('name', 'Unknown'),
-                "status": item.get('status', 'unknown'),
-                "records": item.get('completed_records', 0),
-                "end_time": item.get('end_time', '')
-            })
+            recent_activity.append(
+                {
+                    "name": item.get("name", "Unknown"),
+                    "status": item.get("status", "unknown"),
+                    "records": item.get("completed_records", 0),
+                    "end_time": item.get("end_time", ""),
+                }
+            )
 
         return {
             "total_simulations": total_simulations,
@@ -373,32 +441,45 @@ def create_app(lang: str = "es") -> FastAPI:
             "avg_duration": avg_duration,
             "by_status": by_status,
             "by_format": by_format,
-            "recent_activity": recent_activity
+            "recent_activity": recent_activity,
         }
 
-    @app.get("/api/files", response_model=FileListResponse, tags=[tag_files],
-             summary=endpoints["list_files"]["summary"], description=endpoints["list_files"]["desc"])
+    @app.get(
+        "/api/files",
+        response_model=FileListResponse,
+        tags=[tag_files],
+        summary=endpoints["list_files"]["summary"],
+        description=endpoints["list_files"]["desc"],
+    )
     def list_files(current_user: str = Depends(get_current_user)):
         if not os.path.exists(Config.DATA_DIR):
             return {"files": []}
         all_files = os.listdir(Config.DATA_DIR)
         prefix = f"{current_user}__"
-        visible_files = [f for f in all_files if not f.startswith('.') and f.startswith(prefix)]
-        visible_files = [f[len(prefix):] for f in visible_files]
+        visible_files = [f for f in all_files if not f.startswith(".") and f.startswith(prefix)]
+        visible_files = [f[len(prefix) :] for f in visible_files]
         visible_files.sort(reverse=True)
         return {"files": visible_files}
 
-    @app.get("/api/files/download/{filename}", tags=[tag_files],
-             summary=endpoints["download"]["summary"], description=endpoints["download"]["desc"])
+    @app.get(
+        "/api/files/download/{filename}",
+        tags=[tag_files],
+        summary=endpoints["download"]["summary"],
+        description=endpoints["download"]["desc"],
+    )
     def download_file(filename: str, current_user: str = Depends(get_current_user_for_download)):
         path = os.path.join(Config.DATA_DIR, f"{current_user}__{filename}")
         if os.path.exists(path):
             return FileResponse(path, filename=filename)
         raise HTTPException(status_code=404, detail=endpoints["download"]["error_404"])
 
-    @app.post("/api/ai/generate-schema", response_model=AISchemaResponse, tags=["AI Assistant"],
-              summary="Generar esquema con IA / Generate schema with AI",
-              description="Utiliza GROQ AI para generar automáticamente un esquema de datos basado en la descripción / Uses GROQ AI to automatically generate a data schema based on description")
+    @app.post(
+        "/api/ai/generate-schema",
+        response_model=AISchemaResponse,
+        tags=["AI Assistant"],
+        summary="Generar esquema con IA / Generate schema with AI",
+        description="Utiliza GROQ AI para generar automáticamente un esquema de datos basado en la descripción / Uses GROQ AI to automatically generate a data schema based on description",
+    )
     def generate_schema_with_ai(request: AISchemaRequest, current_user: str = Depends(get_current_user)):
         if not Groq:
             raise HTTPException(status_code=500, detail="GROQ library not installed")
@@ -508,7 +589,7 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
                 simulation_name=schema_data.get("simulation_name", "AI_Generated_Simulation"),
                 suggested_records=schema_data.get("suggested_records", 100),
                 suggested_target_type=suggested_target,
-                suggested_sink_config=suggested_sink_config
+                suggested_sink_config=suggested_sink_config,
             )
 
         except json.JSONDecodeError as e:
@@ -518,18 +599,23 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
 
     return app
 
+
 app = create_app(lang="es")
 app_en = create_app(lang="en")
 app.mount("/en", app_en)
+
 
 @app.get("/api/config/features", include_in_schema=False)
 def get_features():
     return {"ai_enabled": bool(Config.GROQ_API_KEY)}
 
+
 @app.get("/", include_in_schema=False)
 def root():
     return RedirectResponse(url="/docs")
 
+
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8000)
