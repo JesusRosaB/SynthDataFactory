@@ -149,6 +149,7 @@ def test_worker_decrypt_failure_sets_error(fake_redis, monkeypatch):
     enc = secretbox.encrypt_secrets({"postgres_password": "x", "target_type": "file"})
     monkeypatch.setattr(Config, "SECRET_KEY", Fernet.generate_key().decode())
     called = []
+    fake_redis.hset("sim_status:abc12345", mapping={"owner": "alice", "status": "queued"})
     monkeypatch.setattr(worker, "get_sink", lambda *a, **k: called.append(1))
     worker.simulation_task("abc12345", enc)
     assert fake_redis.hget("sim_status:abc12345", "status") == b"error"

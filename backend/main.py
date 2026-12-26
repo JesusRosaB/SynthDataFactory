@@ -19,7 +19,7 @@ from config import Config, env_int
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
-from core import quotas
+from core import quotas, state
 from core.ai_schema import normalize_ai_field
 from security import passwords, ratelimit, secretbox, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
@@ -468,15 +468,26 @@ def create_app(lang: str = "es") -> FastAPI:
                 "current": 0,
             },
         )
+        state.register_sim(_r(), current_user, sim_id)
 
         try:
             _q().enqueue(simulation_task, sim_id, encrypted_payload, job_timeout=quotas.job_timeout_seconds())
         except Exception:
             _r().delete(f"sim_status:{sim_id}")
+            _r().srem(f"user_sims:{current_user}", sim_id)
             logging.getLogger(__name__).exception("Failed to enqueue simulation")
             raise HTTPException(status_code=503, detail="Could not queue simulation")
 
         return {"message": endpoints["start"]["response"], "sim_id": sim_id}
+
+    def _check_sim_owner(sim_id: str, current_user: str, not_found: str) -> None:
+        key = f"sim_status:{sim_id}"
+        if not _r().exists(key):
+            raise HTTPException(status_code=404, detail=not_found)
+        owner_raw = _r().hget(key, "owner")
+        owner = owner_raw.decode("utf-8") if owner_raw else ""
+        if owner != current_user:
+            raise HTTPException(status_code=403, detail="Forbidden")
 
     @app.post(
         "/api/simulation/stop/{sim_id}",
@@ -486,15 +497,10 @@ def create_app(lang: str = "es") -> FastAPI:
         description=endpoints["stop"]["desc"],
     )
     def stop_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
-        key = f"sim_status:{sim_id}"
-        if _r().exists(key):
-            owner_raw = _r().hget(key, "owner")
-            owner = owner_raw.decode("utf-8") if owner_raw else ""
-            if owner != current_user:
-                raise HTTPException(status_code=403, detail="Forbidden")
-            _r().hset(key, "status", "stopped")
-            return {"message": endpoints["stop"]["response"]}
-        raise HTTPException(status_code=404, detail=endpoints["stop"]["error_404"])
+        _check_sim_owner(sim_id, current_user, endpoints["stop"]["error_404"])
+        if not state.transition(_r(), sim_id, "stopped"):
+            raise HTTPException(status_code=409, detail="Simulation already finished")
+        return {"message": endpoints["stop"]["response"]}
 
     @app.post(
         "/api/simulation/pause/{sim_id}",
@@ -504,19 +510,10 @@ def create_app(lang: str = "es") -> FastAPI:
         description="Pausa temporalmente una simulación en ejecución / Temporarily pauses a running simulation",
     )
     def pause_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
-        key = f"sim_status:{sim_id}"
-        if _r().exists(key):
-            owner_raw = _r().hget(key, "owner")
-            owner = owner_raw.decode("utf-8") if owner_raw else ""
-            if owner != current_user:
-                raise HTTPException(status_code=403, detail="Forbidden")
-            current_status = _r().hget(key, "status")
-            if current_status and current_status.decode("utf-8") == "running":
-                _r().hset(key, "status", "paused")
-                return {"message": "Simulation paused successfully"}
-            else:
-                raise HTTPException(status_code=400, detail="Simulation is not running")
-        raise HTTPException(status_code=404, detail="Simulation not found")
+        _check_sim_owner(sim_id, current_user, "Simulation not found")
+        if not state.transition(_r(), sim_id, "paused"):
+            raise HTTPException(status_code=409, detail="Simulation is not running")
+        return {"message": "Simulation paused successfully"}
 
     @app.post(
         "/api/simulation/resume/{sim_id}",
@@ -526,37 +523,16 @@ def create_app(lang: str = "es") -> FastAPI:
         description="Reanuda una simulación pausada / Resumes a paused simulation",
     )
     def resume_simulation(sim_id: str, current_user: str = Depends(get_current_user)):
-        key = f"sim_status:{sim_id}"
-        if _r().exists(key):
-            owner_raw = _r().hget(key, "owner")
-            owner = owner_raw.decode("utf-8") if owner_raw else ""
-            if owner != current_user:
-                raise HTTPException(status_code=403, detail="Forbidden")
-            current_status = _r().hget(key, "status")
-            if current_status and current_status.decode("utf-8") == "paused":
-                _r().hset(key, "status", "running")
-                return {"message": "Simulation resumed successfully"}
-            else:
-                raise HTTPException(status_code=400, detail="Simulation is not paused")
-        raise HTTPException(status_code=404, detail="Simulation not found")
+        _check_sim_owner(sim_id, current_user, "Simulation not found")
+        if not state.transition(_r(), sim_id, "running", {"paused"}):
+            raise HTTPException(status_code=409, detail="Simulation is not paused")
+        return {"message": "Simulation resumed successfully"}
 
     @app.get(
         "/api/simulation/all", tags=[tag_sim], summary=endpoints["all"]["summary"], description=endpoints["all"]["desc"]
     )
     def get_all_status(current_user: str = Depends(get_current_user)):
-        keys = _r().keys("sim_status:*")
-        results = {}
-        for key in keys:
-            k_str = key.decode("utf-8")
-            sid = k_str.split(":")[1]
-            data = _r().hgetall(k_str)
-            owner = data.get(b"owner", b"").decode("utf-8")
-            if owner != current_user:
-                continue
-            results[sid] = {
-                k.decode("utf-8"): v.decode("utf-8") for k, v in data.items() if k.decode("utf-8") != "owner"
-            }
-        return results
+        return state.list_user_sims(_r(), current_user)
 
     @app.get(
         "/api/simulation/history",

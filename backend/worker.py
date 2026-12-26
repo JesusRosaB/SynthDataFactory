@@ -4,6 +4,7 @@ from datetime import datetime
 from rq import Worker
 from config import Config
 from core.generator import generate_row
+from core import state
 from core.sinks import get_sink
 from redis_client import get_redis
 from security import secretbox
@@ -55,7 +56,15 @@ def simulation_task(sim_id, config):
         config = secretbox.decrypt_secrets(config)
     except ValueError as e:
         print(f"Error fatal descifrando credenciales: {e}")
-        _r().hset(f"sim_status:{sim_id}", "status", "error")
+        state.transition(
+            _r(), sim_id, "error", {"queued", "running", "paused"}, last_error="Could not decrypt credentials"
+        )
+        return
+
+    # 0. queued -> running (abort if it was stopped while queued)
+    status_key = f"sim_status:{sim_id}"
+    if not state.transition(_r(), sim_id, "running", {"queued"}):
+        print(f"Worker: Simulación {sim_id} ya no está en cola; se omite.")
         return
 
     # 1. Configurar Sink (Salida)
@@ -65,7 +74,9 @@ def simulation_task(sim_id, config):
     except Exception as e:
         print(f"Error fatal configurando Sink: {e}")
         # Marcar como error en Redis para que la UI se entere
-        _r().hset(f"sim_status:{sim_id}", "status", "error")
+        state.transition(
+            _r(), sim_id, "error", {"queued", "running", "paused"}, last_error="Could not configure output sink"
+        )
         return
 
     # 2. Leer configuración
@@ -82,8 +93,7 @@ def simulation_task(sim_id, config):
         sensor_pool = [f"SENSOR_{str(i + 1).zfill(3)}_{str(uuid.uuid4())[:4]}" for i in range(device_count)]
 
     # 3. Inicializar estado
-    status_key = f"sim_status:{sim_id}"
-    _r().hset(status_key, mapping={"status": "running", "total": total, "current": 0})
+    _r().hset(status_key, mapping={"total": total, "current": 0})
 
     # 4. BUCLE PRINCIPAL
     for i in range(total):
@@ -150,8 +160,8 @@ def simulation_task(sim_id, config):
         print(f"Worker: Error leyendo estado final de Redis: {e}")
         final_status = "error"
         final_current = 0
-    if final_status != "stopped" and final_status != "error":
-        _r().hset(status_key, mapping={"status": "completed", "current": total})
+    if final_status not in state.TERMINAL:
+        state.transition(_r(), sim_id, "completed", {"running", "paused"}, current=total)
 
     # 6. Guardar en histórico
     end_time = datetime.utcnow()

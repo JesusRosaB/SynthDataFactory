@@ -2,7 +2,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from config import env_int
-from core import quotas
+from core import quotas, state
 from security.paths import owner_key
 from tests.conftest import auth_headers
 
@@ -32,6 +32,7 @@ def start(env, **over):
 
 def seed(redis, sid, owner, status):
     redis.hset(f"sim_status:{sid}", mapping={"owner": owner, "status": status})
+    state.register_sim(redis, owner, sid)
 
 
 def test_records_over_limit_422(env, monkeypatch):
@@ -143,3 +144,16 @@ def test_job_timeout_read_at_call_time(env, monkeypatch):
     monkeypatch.setenv("SDF_JOB_TIMEOUT_SECONDS", "123")
     assert start(env).status_code == 200
     assert seen["job_timeout"] == 123
+
+
+def test_concurrency_count_uses_index_not_scan(env, monkeypatch):
+    redis = env[3]
+    for i in range(5):
+        seed(redis, f"s{i}", "alice", "running")
+
+    def boom(*a, **k):
+        raise AssertionError("keyspace scan")
+
+    monkeypatch.setattr(redis, "scan_iter", boom)
+    monkeypatch.setattr(redis, "keys", boom)
+    assert start(env).status_code == 429

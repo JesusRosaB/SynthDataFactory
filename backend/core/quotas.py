@@ -3,6 +3,7 @@
 import os
 
 from config import Config, env_int
+from core import state
 from security.paths import file_owner, owner_key
 
 ACTIVE_STATUSES = {"queued", "running", "paused"}
@@ -35,15 +36,9 @@ def user_storage_bytes(user: str, data_dir: str) -> int:
 
 
 def count_active_simulations(user: str, redis_conn) -> int:
-    """Active (queued/running/paused) simulations of `user`. Single swap point for a per-user index."""
-    count = 0
-    for key in redis_conn.scan_iter(match="sim_status:*", count=500):
-        owner, status = redis_conn.hmget(key, "owner", "status")
-        owner = owner.decode("utf-8") if isinstance(owner, bytes) else owner
-        status = status.decode("utf-8") if isinstance(status, bytes) else status
-        if owner == user and status in ACTIVE_STATUSES:
-            count += 1
-    return count
+    """Active (queued/running/paused) simulations of `user`, read from the per-user index."""
+    sims = state.list_user_sims(redis_conn, user)
+    return sum(1 for d in sims.values() if d.get("status") in ACTIVE_STATUSES)
 
 
 def job_timeout_seconds() -> int:
