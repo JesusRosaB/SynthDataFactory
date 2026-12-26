@@ -4,8 +4,13 @@ import os
 import requests
 import re
 
+from logging_setup import get_logger
+from security import ssrf
 from security.paths import owner_key, safe_name
 from abc import ABC, abstractmethod
+from urllib.parse import urlsplit
+
+logger = get_logger("sinks")
 
 # Librerías opcionales (para que no falle si falta alguna al arrancar)
 try:
@@ -112,13 +117,22 @@ class FileSink(DataSink):
 
 class HttpSink(DataSink):
     def __init__(self, url):
+        ssrf.validate_url(url)
         self.url = url
+        self._literal = ssrf.is_ip_literal(urlsplit(url).hostname or "")
 
     def send(self, data: dict):
+        if not self._literal:
+            # DNS rebinding guard: re-resolve and re-check before every request
+            try:
+                ssrf.validate_url(self.url)
+            except ValueError as e:
+                logger.warning("HTTP sink target rejected: %s", e)
+                raise
         try:
-            requests.post(self.url, json=data, timeout=2)
+            requests.post(self.url, json=data, timeout=2, allow_redirects=False)
         except Exception as e:
-            print(f"Error HTTP: {e}")
+            logger.warning("HTTP sink error: %s", e)
 
     def close(self):
         pass

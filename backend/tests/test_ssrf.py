@@ -1,0 +1,159 @@
+import socket
+
+import pytest
+
+from security import ssrf
+from tests.conftest import auth_headers
+
+
+def _fake_gai(*ips):
+    def gai(host, port, *a, **k):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0)) for ip in ips]
+
+    return gai
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///etc/passwd",
+        "ftp://x",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[fd00:ec2::254]/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[fe80::1]/",
+        "http://0.0.0.0/",
+        "http://[::]/",
+        "http:///nohost",
+        "http://2852039166/",
+        "http://0xA9FEA9FE/",
+        "http://0251.0376.0251.0376/",
+    ],
+)
+def test_always_blocked(url):
+    with pytest.raises(ValueError):
+        ssrf.validate_url(url, block_private=False)
+
+
+def test_loopback_allowed_by_default():
+    ssrf.validate_url("http://127.0.0.1:9000/x", block_private=False)
+    ssrf.validate_url("https://127.0.0.1/x", block_private=False)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9000/x", "http://10.0.0.5/", "http://[::1]/", "http://[fc00::1]/"])
+def test_private_blocked_when_enabled(url):
+    with pytest.raises(ValueError):
+        ssrf.validate_url(url, block_private=True)
+
+
+def test_env_flag(monkeypatch):
+    monkeypatch.setenv("SDF_BLOCK_PRIVATE_TARGETS", "true")
+    with pytest.raises(ValueError):
+        ssrf.validate_url("http://127.0.0.1:9000/x")
+    monkeypatch.setenv("SDF_BLOCK_PRIVATE_TARGETS", "false")
+    ssrf.validate_url("http://127.0.0.1:9000/x")
+
+
+def test_hostname_resolving_to_metadata_blocked(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("169.254.169.254"))
+    with pytest.raises(ValueError):
+        ssrf.validate_url("http://evil.example.com/", block_private=False)
+
+
+def test_any_resolved_address_checked(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34", "169.254.169.254"))
+    with pytest.raises(ValueError):
+        ssrf.validate_url("http://mixed.example.com/", block_private=False)
+
+
+def test_public_hostname_allowed(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34"))
+    ssrf.validate_url("http://example.com/", block_private=True)
+
+
+def test_unresolvable_host_rejected(monkeypatch):
+    def boom(*a, **k):
+        raise socket.gaierror("nope")
+
+    monkeypatch.setattr(socket, "getaddrinfo", boom)
+    with pytest.raises(ValueError):
+        ssrf.validate_url("http://nonexistent.invalid/", block_private=False)
+
+
+def test_decimal_hex_octal_resolve_via_getaddrinfo(monkeypatch):
+    # Literal normalization we rely on: the real resolver maps these to 169.254.169.254
+    # (or refuses them, depending on platform; both end in a ValueError).
+    for host in ("2852039166", "0xA9FEA9FE"):
+        try:
+            infos = socket.getaddrinfo(host, 80, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            continue  # platform rejects the form outright; validate_url rejects it too
+        assert {i[4][0] for i in infos} == {"169.254.169.254"}
+    # And if a platform resolver returned the normalized form, validation blocks it.
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("169.254.169.254"))
+    with pytest.raises(ValueError):
+        ssrf.validate_url("http://2852039166/", block_private=False)
+
+
+def test_httpsink_init_validates():
+    from core.sinks import HttpSink
+
+    with pytest.raises(ValueError):
+        HttpSink("http://169.254.169.254/")
+
+
+def test_httpsink_send_no_redirects_and_revalidates(monkeypatch):
+    import core.sinks as sinks
+
+    calls = {}
+
+    def fake_post(url, **kw):
+        calls.update(kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34"))
+    monkeypatch.setattr(sinks.requests, "post", fake_post)
+    sink = sinks.HttpSink("http://example.com/hook")
+    sink.send({"a": 1})
+    assert calls["allow_redirects"] is False
+    assert calls["timeout"] == 2
+
+    # DNS rebinding: hostname now resolves to metadata IP
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("169.254.169.254"))
+    with pytest.raises(ValueError):
+        sink.send({"a": 1})
+
+
+def test_httpsink_send_ip_literal_skips_revalidation(monkeypatch):
+    import core.sinks as sinks
+
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: None)
+    sink = sinks.HttpSink("http://127.0.0.1:9000/x")
+
+    def boom(*a, **k):
+        raise AssertionError("should not resolve")
+
+    monkeypatch.setattr(socket, "getaddrinfo", boom)
+    sink.send({"a": 1})
+
+
+def test_httpsink_network_error_swallowed(monkeypatch):
+    import core.sinks as sinks
+
+    def fail(url, **kw):
+        raise sinks.requests.ConnectionError("down")
+
+    monkeypatch.setattr(sinks.requests, "post", fail)
+    sinks.HttpSink("http://127.0.0.1:9000/x").send({"a": 1})
+
+
+def test_start_rejects_ssrf_http_target(client):
+    h = auth_headers(client)
+    body = {
+        "simulation_name": "s",
+        "target_type": "http",
+        "http_url": "http://169.254.169.254/latest/meta-data",
+        "fields": [],
+    }
+    r = client.post("/api/simulation/start", json=body, headers=h)
+    assert r.status_code == 422
+    assert "169.254" in r.text or "blocked" in r.text.lower()

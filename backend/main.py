@@ -13,7 +13,7 @@ from config import Config
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
-from security import passwords
+from security import passwords, ssrf
 from security.paths import file_owner, owner_key, resolve_inside
 
 # Import GROQ (optional)
@@ -275,6 +275,11 @@ def create_app(lang: str = "es") -> FastAPI:
         description=endpoints["start"]["desc"],
     )
     def start_simulation(config: SimConfig, current_user: str = Depends(get_current_user)):
+        if config.target_type == "http":
+            try:
+                ssrf.validate_url(config.http_url or "")
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=str(e))
         sim_id = str(uuid.uuid4())[:8]
 
         _r().hset(
