@@ -813,8 +813,11 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
             if not isinstance(suggested_sink_config, dict):
                 suggested_sink_config = {}
 
+            raw_fields = schema_data["schema_fields"]
+            if not isinstance(raw_fields, list):
+                raw_fields = []
             return AISchemaResponse(
-                schema_fields=[normalize_ai_field(f) for f in schema_data["schema_fields"]],
+                schema_fields=[normalize_ai_field(f, i) for i, f in enumerate(raw_fields)],
                 simulation_name=schema_data.get("simulation_name", "AI_Generated_Simulation"),
                 suggested_records=schema_data.get("suggested_records", 100),
                 suggested_target_type=suggested_target,
