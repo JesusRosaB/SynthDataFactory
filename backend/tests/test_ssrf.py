@@ -103,6 +103,13 @@ def test_decimal_hex_octal_resolve_via_getaddrinfo(monkeypatch):
         ssrf.validate_url("http://2852039166/", block_private=False)
 
 
+class _OkResp:
+    status_code = 200
+
+    def raise_for_status(self):
+        pass
+
+
 def test_httpsink_init_validates():
     from core.sinks import HttpSink
 
@@ -117,6 +124,7 @@ def test_httpsink_send_no_redirects_and_revalidates(monkeypatch):
 
     def fake_post(url, **kw):
         calls.update(kw)
+        return _OkResp()
 
     monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("93.184.216.34"))
     monkeypatch.setattr(sinks.requests, "post", fake_post)
@@ -134,7 +142,7 @@ def test_httpsink_send_no_redirects_and_revalidates(monkeypatch):
 def test_httpsink_send_ip_literal_skips_revalidation(monkeypatch):
     import core.sinks as sinks
 
-    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: None)
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: _OkResp())
     sink = sinks.HttpSink("http://127.0.0.1:9000/x")
 
     def boom(*a, **k):
@@ -144,14 +152,37 @@ def test_httpsink_send_ip_literal_skips_revalidation(monkeypatch):
     sink.send({"a": 1})
 
 
-def test_httpsink_network_error_swallowed(monkeypatch):
+def test_httpsink_network_error_raises_without_url(monkeypatch):
     import core.sinks as sinks
 
     def fail(url, **kw):
-        raise sinks.requests.ConnectionError("down")
+        raise sinks.requests.ConnectionError("down " + url)
 
     monkeypatch.setattr(sinks.requests, "post", fail)
-    sinks.HttpSink("http://127.0.0.1:9000/x").send({"a": 1})
+    with pytest.raises(RuntimeError) as ei:
+        sinks.HttpSink("http://127.0.0.1:9000/secret-path").send({"a": 1})
+    assert "ConnectionError" in str(ei.value)
+    assert "secret-path" not in str(ei.value)
+
+
+def test_httpsink_non_2xx_raises_with_status_only(monkeypatch):
+    import core.sinks as sinks
+
+    class Resp:
+        def __init__(self, code):
+            self.status_code = code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise sinks.requests.HTTPError(f"{self.status_code} for url: http://127.0.0.1:9000/secret-path")
+
+    sink = sinks.HttpSink("http://127.0.0.1:9000/secret-path")
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: Resp(200))
+    sink.send({"a": 1})
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: Resp(500))
+    with pytest.raises(RuntimeError) as ei:
+        sink.send({"a": 1})
+    assert "500" in str(ei.value) and "secret-path" not in str(ei.value)
 
 
 def test_start_rejects_ssrf_http_target(client):

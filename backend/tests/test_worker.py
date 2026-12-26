@@ -481,3 +481,62 @@ def test_stop_queued_goes_straight_to_stopped_and_stale_stopping_resolves(client
     )
     state.register_sim(fake_redis, "alice", "s2")
     assert client.get("/api/simulation/all", headers=headers).json()["s2"]["status"] == "error"
+
+
+def test_dead_webhook_counts_errors_and_aborts(env, monkeypatch):
+    import core.sinks as sinks
+
+    r, _ = env
+    monkeypatch.setenv("SDF_MAX_CONSECUTIVE_ERRORS", "3")
+    calls = []
+
+    def dead(url, **kw):
+        calls.append(1)
+        raise sinks.requests.ConnectionError("refused " + url)
+
+    monkeypatch.setattr(sinks.requests, "post", dead)
+    run(monkeypatch, sinks.HttpSink("http://127.0.0.1:9000/tok-secret"), total_records=50)
+    d = h(r)
+    assert d["status"] == "error" and d["errors"] == "3" and len(calls) == 3
+    assert "tok-secret" not in d["last_error"] and "ConnectionError" in d["last_error"]
+
+
+def test_http_500_counts_as_error_and_200_is_ok(env, monkeypatch):
+    import core.sinks as sinks
+
+    r, _ = env
+
+    class Resp:
+        def __init__(self, code):
+            self.status_code = code
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise sinks.requests.HTTPError("x")
+
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: Resp(500))
+    run(monkeypatch, sinks.HttpSink("http://127.0.0.1:9000/x"), total_records=4)
+    assert h(r)["status"] == "completed" and h(r)["errors"] == "4"
+
+    r.delete(KEY)
+    r.hset(KEY, mapping={"owner": "alice", "name": "n", "status": "queued", "total": 0, "current": 0})
+    monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: Resp(200))
+    run(monkeypatch, sinks.HttpSink("http://127.0.0.1:9000/x"), total_records=4)
+    assert h(r)["status"] == "completed" and h(r)["errors"] == "0"
+
+
+def test_job_timeout_marks_error_and_finalizes(env, monkeypatch):
+    from rq.timeouts import JobTimeoutException
+
+    r, _ = env
+
+    def on_send(s):
+        raise JobTimeoutException("Task exceeded maximum timeout value (1 seconds)")
+
+    sink = StubSink(on_send=on_send)
+    run(monkeypatch, sink, total_records=10)
+    d = h(r)
+    assert d["status"] == "error" and d["last_error"] == "job timeout"
+    assert sink.calls == 1 and sink.closed == 1
+    e = hist(r)
+    assert e["status"] == "error" and e["last_error"] == "job timeout"

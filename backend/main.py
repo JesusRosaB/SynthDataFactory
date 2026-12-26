@@ -1,3 +1,4 @@
+import re
 import time
 import uuid
 import os
@@ -223,6 +224,9 @@ def _sanitize_username(username: str) -> str:
     return "".join(ch for ch in folded if ch in _USERNAME_ALLOWED)
 
 
+_RESERVED_OWNER_SUFFIX = re.compile(r"-[0-9a-f]{8}$")  # shape of owner_key() of non-ASCII legacy users
+
+
 def _legacy_username(username: str) -> str:
     """Pre-argon2 sanitizer (kept so existing non-ASCII accounts stay reachable)."""
     return "".join(ch for ch in username.strip().lower() if ch.isalnum() or ch in ("_", "-"))
@@ -230,6 +234,7 @@ def _legacy_username(username: str) -> str:
 
 LOGIN_WINDOW_SECONDS = 60
 REGISTER_WINDOW_SECONDS = 3600
+AI_WINDOW_SECONDS = 60
 
 
 def _peer_host(request: Request) -> Optional[str]:
@@ -250,6 +255,20 @@ def _client_ip(request: Request) -> str:
         except ValueError:
             pass
     return peer or "unknown"
+
+
+def _ai_name(v) -> str:
+    return v.strip()[:100] if isinstance(v, str) and v.strip() else "AI_Generated_Simulation"
+
+
+def _ai_records(v) -> int:
+    if isinstance(v, bool):
+        return 100
+    try:
+        n = int(float(v.strip() if isinstance(v, str) else v))
+    except (TypeError, ValueError, OverflowError):
+        return 100
+    return n if n >= 1 else 100
 
 
 def _rl_username(name: str) -> str:
@@ -377,6 +396,11 @@ def create_app(lang: str = "es") -> FastAPI:
         username = _sanitize_username(payload.username)
         if len(username) < 3:
             raise HTTPException(status_code=400, detail="Invalid username")
+        if _RESERVED_OWNER_SUFFIX.search(username):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid username: names ending in '-' followed by 8 hex characters are reserved",
+            )
 
         user_key = f"user:{username}"
         if _r().exists(user_key) or _r().exists(f"user:{_legacy_username(payload.username)}"):
@@ -505,6 +529,8 @@ def create_app(lang: str = "es") -> FastAPI:
             state.transition(_r(), sim_id, "stopped", {"queued"})
             or state.transition(_r(), sim_id, "stopping", {"running", "paused"})
         ):
+            if state.get_status(_r(), sim_id) == "stopping":
+                return {"message": "stop already requested"}
             raise HTTPException(status_code=409, detail="Simulation already finished")
         return {"message": endpoints["stop"]["response"]}
 
@@ -712,6 +738,7 @@ def create_app(lang: str = "es") -> FastAPI:
         description="Utiliza GROQ AI para generar automáticamente un esquema de datos basado en la descripción / Uses GROQ AI to automatically generate a data schema based on description",
     )
     def generate_schema_with_ai(request: AISchemaRequest, current_user: str = Depends(get_current_user)):
+        _enforce(f"ai:{current_user}", env_int("SDF_AI_RATE_LIMIT", 10), AI_WINDOW_SECONDS)
         if not Groq:
             raise HTTPException(status_code=500, detail="GROQ library not installed")
 
@@ -820,16 +847,18 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
                 raw_fields = []
             return AISchemaResponse(
                 schema_fields=[normalize_ai_field(f, i) for i, f in enumerate(raw_fields)],
-                simulation_name=schema_data.get("simulation_name", "AI_Generated_Simulation"),
-                suggested_records=schema_data.get("suggested_records", 100),
+                simulation_name=_ai_name(schema_data.get("simulation_name")),
+                suggested_records=_ai_records(schema_data.get("suggested_records")),
                 suggested_target_type=suggested_target,
                 suggested_sink_config=suggested_sink_config,
             )
 
-        except json.JSONDecodeError as e:
-            raise HTTPException(status_code=500, detail=f"Error parsing AI response: {str(e)}")
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as e:
+            logging.getLogger(__name__).warning("AI response unusable: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail="Error parsing AI response")
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Error calling GROQ API: {str(e)}")
+            logging.getLogger(__name__).warning("AI request failed: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail="Error calling AI service")
 
     return app
 

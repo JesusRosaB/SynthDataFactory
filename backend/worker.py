@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import redis
 from rq import Worker
+from rq.timeouts import BaseTimeoutException
 
 from config import Config, env_int
 from core import state
@@ -182,6 +183,8 @@ def _run_loop(sim_id, config, sink, rs, hb, limit):
             sink.send(generate_row(schema, sensor_pool=sensor_pool, step=i))
             rs.sent += 1
             rs.consecutive = 0
+        except BaseTimeoutException:
+            raise  # job timeout must abort the run, not count as a row error
         except Exception as e:
             _record_error(rs, e, config, sim_id, limit)
             if rs.failed:
@@ -260,6 +263,11 @@ def _execute(sim_id, config, start_time, total, schema):
     hb = Heartbeat(_r, status_key)
     try:
         _run_loop(sim_id, config, sink, rs, hb, limit)
+    except BaseTimeoutException:
+        rs.failed = True
+        rs.errors += 1
+        rs.last_error = "job timeout"
+        logger.error("sim %s: job timeout, aborting run", sim_id)
     except Exception as e:  # unexpected bug: record it, still finalize
         rs.failed = True
         rs.errors += 1

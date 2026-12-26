@@ -108,7 +108,8 @@ Put these variables in a `.env` file (never commit it). See [docs/SECURITY.md](d
 
 - **`REDIS_PASSWORD`** is mandatory: `docker-compose` refuses to start without it (Redis runs with `requirepass`).
 - Sink secrets (passwords, URIs) are Fernet-encrypted at rest. The key comes from `SDF_SECRET_KEY` or is generated at `data_output/.sdf_secret_key`. **Back that key up**: if it is lost, stored secrets cannot be decrypted.
-- Optional variables: `SDF_BLOCK_PRIVATE_TARGETS`, `SDF_MAX_RECORDS`, `SDF_MAX_DEVICES`, `SDF_MAX_CONCURRENT_PER_USER`, `SDF_MAX_USER_STORAGE_MB`, `SDF_JOB_TIMEOUT_SECONDS`, `SDF_MAX_CONSECUTIVE_ERRORS`, `SDF_HEARTBEAT_STALE_SECONDS`, `SDF_LOG_LEVEL`.
+- Optional variables: `SDF_BLOCK_PRIVATE_TARGETS`, `SDF_MAX_RECORDS`, `SDF_MAX_DEVICES`, `SDF_MAX_CONCURRENT_PER_USER`, `SDF_MAX_USER_STORAGE_MB`, `SDF_JOB_TIMEOUT_SECONDS`, `SDF_MAX_CONSECUTIVE_ERRORS`, `SDF_HEARTBEAT_STALE_SECONDS`, `SDF_LOG_LEVEL`, `SDF_AI_RATE_LIMIT`.
+- The raw API port (8000) is published on `127.0.0.1` only; use the frontend (port 80) or a reverse proxy that **overwrites** `X-Real-IP`. The API trusts `X-Real-IP` only when the TCP peer is private/loopback. See `docs/SECURITY.md`.
 - **Downloads**: the download button requests a single-use token (60 s, bound to user and file) and downloads with `?dl=<token>`; the session token never appears in a URL.
 - Stopping a simulation goes through `stopping`; `stopped` appears only once the output file is closed and complete.
 - Login, registration and download tokens are rate limited.

@@ -258,10 +258,18 @@ class HttpSink(DataSink):
             except ValueError as e:
                 logger.warning("HTTP sink target rejected: %s", e)
                 raise
+        resp = None
         try:
-            requests.post(self.url, json=data, timeout=2, allow_redirects=False)
+            resp = requests.post(self.url, json=data, timeout=2, allow_redirects=False)
+            resp.raise_for_status()
+        except requests.HTTPError as e:
+            # exception text embeds the URL (which may carry a secret): expose only type + status
+            code = (
+                getattr(getattr(e, "response", None), "status_code", None) or getattr(resp, "status_code", None) or "?"
+            )
+            raise RuntimeError(f"HTTP sink request failed: HTTP {code}") from None
         except Exception as e:
-            logger.warning("HTTP sink error: %s", e)
+            raise RuntimeError(f"HTTP sink request failed: {type(e).__name__}") from None
 
     def close(self):
         pass

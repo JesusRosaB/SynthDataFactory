@@ -10,7 +10,7 @@ from config import Config
 
 logger = logging.getLogger(__name__)
 
-SECRET_KEYS = {"postgres_password", "mysql_password", "mongodb_uri"}
+SECRET_KEYS = {"postgres_password", "mysql_password", "mongodb_uri", "http_url"}
 _PREFIX = "enc:"
 
 

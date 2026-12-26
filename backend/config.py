@@ -1,12 +1,21 @@
+import logging
 import os
+
+_warned: set[str] = set()
 
 
 def env_int(name: str, default: int) -> int:
-    """Read an int env var; unset or empty (e.g. compose `${VAR:-}`) means default."""
+    """Read an int env var; unset, empty (compose `${VAR:-}`) or non-numeric means default."""
     raw = os.getenv(name)
     if raw is None or not raw.strip():
         return default
-    return int(raw)
+    try:
+        return int(raw)
+    except ValueError:
+        if name not in _warned:
+            _warned.add(name)
+            logging.getLogger("sdf.config").warning("%s is not an integer; using default %s", name, default)
+        return default
 
 
 class Config:

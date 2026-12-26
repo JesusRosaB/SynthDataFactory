@@ -6,7 +6,7 @@ obvious attack surface; this document states what is protected and, just as impo
 ## What is implemented
 
 - **Passwords**: hashed with argon2id (`argon2-cffi`); legacy hashes are re-hashed on successful login.
-- **Secrets at rest**: sink credentials (DB passwords, URIs, tokens) are Fernet-encrypted before they are
+- **Secrets at rest**: sink credentials (DB passwords, URIs, tokens, HTTP webhook URLs, whose path/query is often the secret) are Fernet-encrypted before they are
   stored in Redis or put in the RQ job payload, and decrypted only inside the worker.
   The key comes from `SDF_SECRET_KEY`, or is generated on first start and stored in
   `${DATA_DIR}/.sdf_secret_key` (shared by API and worker through the `data_output` mount; the dotfile is
@@ -20,7 +20,7 @@ obvious attack surface; this document states what is protected and, just as impo
   60 s, bound to user + file) and downloads with `?dl=<token>`. The long-lived auth token never appears in a URL.
 - **Path safety**: user/simulation names are sanitised and every file path is resolved inside the data dir.
 - **Rate limiting** (Redis fixed window): login (per IP + account, per minute), registration (per IP, per
-  hour), download tokens (per user, per minute).
+  hour), download tokens (per user, per minute), AI schema generation (per user, per minute).
 - **Quotas**: max records, devices, concurrent simulations and storage per user.
 - **Redis** requires a password (`REDIS_PASSWORD`, mandatory in `docker-compose.yml`) and is not published
   on a host port.
@@ -45,8 +45,17 @@ Set them in `.env` (never commit it). Empty means default.
 | `SDF_JOB_TIMEOUT_SECONDS` | 86400 | RQ job timeout |
 | `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Sink errors in a row before the run fails |
 | `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Running/stopping sim without heartbeat is marked lost |
-| `SDF_LOGIN_RATE_LIMIT` / `SDF_REGISTER_RATE_LIMIT` / `SDF_DOWNLOAD_TOKEN_RATE_LIMIT` | 5 / 10 / 60 | Requests per window |
+| `SDF_LOGIN_RATE_LIMIT` / `SDF_REGISTER_RATE_LIMIT` / `SDF_DOWNLOAD_TOKEN_RATE_LIMIT` / `SDF_AI_RATE_LIMIT` | 5 / 10 / 60 / 10 | Requests per window (AI: per user per minute) |
 | `SDF_LOG_LEVEL`, `SDF_LOG_TRACEBACKS` | INFO, off | Logging |
+
+## Network exposure and client IP
+
+Rate limits key on the client IP. The API trusts the `X-Real-IP` header **only when the TCP peer is a
+private or loopback address** (i.e. the bundled nginx proxy); from any other peer the header is ignored.
+Because any LAN host is also a "private peer", the compose file publishes the raw API port on localhost only
+(`127.0.0.1:8000:8000`); the frontend (port 80) proxies `/api` to the API inside the compose network.
+If you expose the API port beyond localhost, put a reverse proxy in front that **overwrites** `X-Real-IP`
+with the real client address, otherwise clients can spoof it and bypass the login/register rate limits.
 
 ## Simulation states
 
@@ -72,5 +81,16 @@ Back up `data_output/.sdf_secret_key` (or keep `SDF_SECRET_KEY` in your secret m
 - **Redis password in process arguments**: it is passed on the `redis-server` command line, so it is visible
   in `docker inspect` and the container's process list (and `redis-cli -a` exposes it in argv).
 - **No TLS**: the compose stack serves plain HTTP; put a TLS-terminating proxy in front for anything beyond localhost.
+- Usernames ending in `-` plus 8 hex characters are rejected at registration (reserved: it is the shape of
+  the file-owner key of legacy non-ASCII accounts).
 - Auth tokens live in Redis for `AUTH_TOKEN_TTL_SECONDS`; there is no per-device session management.
 - Simulation state and per-user indexes in Redis do not expire automatically.
+
+## Upgrade notes
+
+- Simulations that were queued or running when you upgrade are not in the new per-user index and disappear
+  from the UI (their Redis hashes are not removed). Let them finish before upgrading.
+- History entries written before the upgrade store naive ISO timestamps (no timezone); they may display
+  shifted. New entries are UTC with an offset.
+- Legacy files of users with non-ASCII usernames now live under the `owner_key` prefix
+  (ASCII slug + `-` + 8 hex characters of a SHA-1); older files under the raw name are not matched.
