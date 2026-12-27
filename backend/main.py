@@ -145,6 +145,9 @@ class FieldSchema(BaseModel):
                     raise ValueError(f"field {self.name!r}: weights length must equal options length")
                 if any(w < 0 for w in self.weights) or sum(self.weights) <= 0:
                     raise ValueError(f"field {self.name!r}: weights must be >= 0 with a positive sum")
+        if self.type == "int" and self.min is None and self.max is not None and self.max < 0:
+            # the generator's default min for int is 0 -> randrange(0, max) is empty for every row
+            raise ValueError(f"field {self.name!r}: max < 0 requires an explicit min <= max (the default min is 0)")
         if self.type in ("int", "float") and self.min is not None and self.max is not None and self.min > self.max:
             raise ValueError(f"field {self.name!r}: min must be <= max")
         return self
@@ -161,6 +164,9 @@ _DEFAULTED = (
     "mysql_table",
     "file_format",
 )
+
+
+_PORT_FIELDS = ("mqtt_port", "postgres_port", "mysql_port")
 
 
 class SimConfig(BaseModel):
@@ -207,6 +213,16 @@ class SimConfig(BaseModel):
     schema_fields: List[FieldSchema] = Field(
         ..., description="Esquema de campos / Field Schema", max_length=limits.MAX_SCHEMA_FIELDS
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_ports_are_none(cls, data):
+        # the UI sends "" when a port input is cleared -> fall back to the default
+        if isinstance(data, dict):
+            data = {
+                k: (None if k in _PORT_FIELDS and isinstance(v, str) and not v.strip() else v) for k, v in data.items()
+            }
+        return data
 
     @model_validator(mode="after")
     def _check_target_fields(self):

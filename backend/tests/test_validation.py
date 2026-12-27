@@ -123,6 +123,18 @@ def test_min_greater_than_max(env):
     assert post(env, schema_fields=[f]).status_code == 422
 
 
+@pytest.mark.parametrize("extra", [{"max": -4}, {"max": -1, "min": None}, {"max": -4, "min": ""}])
+def test_int_max_below_default_min_rejected(env, extra):
+    f = {"name": "a", "type": "int", **extra}
+    assert post(env, schema_fields=[f]).status_code == 422
+
+
+def test_int_negative_range_and_float_negative_max_ok(env):
+    assert post(env, schema_fields=[{"name": "a", "type": "int", "min": -10, "max": -4}]).status_code == 200
+    assert post(env, schema_fields=[{"name": "a", "type": "int", "max": 0}]).status_code == 200
+    assert post(env, schema_fields=[{"name": "a", "type": "float", "max": -4}]).status_code == 200
+
+
 def test_valid_choice_with_weights(env):
     f = {"name": "c", "type": "choice", "options": ["a", "b"], "weights": [1, 3]}
     assert post(env, schema_fields=[f]).status_code == 200
@@ -273,6 +285,7 @@ def test_ai_description_cap(env):
 @pytest.mark.parametrize(
     "extra",
     [
+        {"target_type": "mqtt", "mqtt_host": "h", "mqtt_topic": "t", "mqtt_port": ""},
         {"target_type": "mqtt", "mqtt_host": "h", "mqtt_topic": "t", "mqtt_port": None},
         {
             "target_type": "postgres",
@@ -280,7 +293,7 @@ def test_ai_description_cap(env):
             "postgres_db": "d",
             "postgres_user": "u",
             "postgres_password": "p",
-            "postgres_port": None,
+            "postgres_port": " ",
             "postgres_table": None,
         },
         {
@@ -289,7 +302,7 @@ def test_ai_description_cap(env):
             "mysql_db": "d",
             "mysql_user": "u",
             "mysql_password": "p",
-            "mysql_port": None,
+            "mysql_port": "",
             "mysql_table": "",
         },
         {"target_type": "mongodb", "mongodb_db": "d", "mongodb_uri": None, "mongodb_collection": None},

@@ -196,7 +196,33 @@ def test_start_rejects_ssrf_http_target(client):
     }
     r = client.post("/api/simulation/start", json=body, headers=h)
     assert r.status_code == 422
-    assert "not allowed" in r.json()["detail"]
+    assert r.json()["detail"] == "Target address is not allowed"
+
+
+def test_rejection_message_is_generic_but_logged(monkeypatch, caplog):
+    import logging
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_gai("172.18.0.3"))
+    with caplog.at_level(logging.WARNING, logger="sdf.ssrf"):
+        with pytest.raises(ValueError) as ei:
+            ssrf.validate_url("http://internal.example/", block_private=True)
+    assert str(ei.value) == "Target address is not allowed"
+    assert "172.18.0.3" not in str(ei.value)
+    assert "172.18.0.3" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[64:ff9b:1::a9fe:a9fe]/",
+        "http://[64:ff9b:1:1:2:3:4:5]/",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+        "http://[2001::1]/",
+    ],
+)
+def test_rfc8215_and_teredo_blocked(url):
+    with pytest.raises(ValueError):
+        ssrf.validate_url(url, block_private=False)
 
 
 def test_happy_paths(monkeypatch):

@@ -8,12 +8,18 @@ from urllib.parse import urlsplit
 import requests
 from urllib3.util import parse_url
 
+from logging_setup import get_logger
+
+logger = get_logger("ssrf")
+
 _ALWAYS_BLOCKED = (
     ipaddress.ip_network("169.254.0.0/16"),
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("fd00:ec2::254/128"),
     ipaddress.ip_network("0.0.0.0/32"),
     ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("64:ff9b:1::/48"),  # RFC 8215 local-use NAT64: embeds IPv4 at variable offsets
+    ipaddress.ip_network("2001::/32"),  # Teredo: embeds an obfuscated IPv4
 )
 _PRIVATE_BLOCKED = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -61,7 +67,9 @@ def _check_ip(ip, block_private: bool) -> None:
     nets = _ALWAYS_BLOCKED + (_PRIVATE_BLOCKED if block_private else ())
     for net in nets:
         if ip.version == net.version and ip in net:
-            raise ValueError(f"Target address {ip} is not allowed")
+            # the resolved address stays in the server log; the caller only gets a generic message
+            logger.warning("SSRF guard blocked target address %s (%s)", ip, net)
+            raise ValueError("Target address is not allowed")
     if ip.version == 6:
         for v4 in _embedded_v4(ip):
             _check_ip(v4, block_private)
