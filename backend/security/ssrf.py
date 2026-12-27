@@ -38,15 +38,33 @@ def is_ip_literal(host: str) -> bool:
         return False
 
 
+_V4_COMPATIBLE = ipaddress.ip_network("::/96")  # deprecated IPv4-compatible ::a.b.c.d
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_6TO4 = ipaddress.ip_network("2002::/16")
+
+
+def _embedded_v4(ip):
+    """IPv4 addresses an IPv6 address can tunnel to (mapped, compatible, NAT64, 6to4)."""
+    found = []
+    if ip.ipv4_mapped is not None:
+        found.append(ip.ipv4_mapped)
+    if ip in _V4_COMPATIBLE:
+        found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip in _NAT64:
+        found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip in _6TO4:
+        found.append(ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF))
+    return found
+
+
 def _check_ip(ip, block_private: bool) -> None:
-    if ip.version == 6:
-        mapped = ip.ipv4_mapped
-        if mapped is not None:
-            ip = mapped
     nets = _ALWAYS_BLOCKED + (_PRIVATE_BLOCKED if block_private else ())
     for net in nets:
         if ip.version == net.version and ip in net:
             raise ValueError(f"Target address {ip} is not allowed")
+    if ip.version == 6:
+        for v4 in _embedded_v4(ip):
+            _check_ip(v4, block_private)
 
 
 def parse_target(url: str) -> tuple[str, str, int | None]:

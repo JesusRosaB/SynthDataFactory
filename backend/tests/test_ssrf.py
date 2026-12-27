@@ -218,3 +218,39 @@ def test_send_backslash_url_never_posts(monkeypatch):
     with pytest.raises(ValueError):
         sink.send({"a": 1})
     assert posted == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::169.254.169.254]/",
+        "http://[::a9fe:a9fe]/",
+        "http://[64:ff9b::a9fe:a9fe]/",
+        "http://[64:ff9b::169.254.169.254]/",
+        "http://[2002:a9fe:a9fe::1]/",
+    ],
+)
+def test_embedded_ipv4_metadata_blocked(url):
+    with pytest.raises(ValueError):
+        ssrf.validate_url(url, block_private=False)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::127.0.0.1]/",
+        "http://[::7f00:1]/",
+        "http://[64:ff9b::7f00:1]/",
+        "http://[2002:7f00:1::1]/",
+        "http://[2002:0a00:1::1]/",
+        "http://[::192.168.1.1]/",
+    ],
+)
+def test_embedded_private_ipv4_blocked_when_private_blocked(url):
+    with pytest.raises(ValueError):
+        ssrf.validate_url(url, block_private=True)
+
+
+def test_embedded_public_ipv4_still_allowed():
+    ssrf.validate_url("http://[64:ff9b::808:808]/", block_private=True)
+    ssrf.validate_url("http://[2002:808:808::1]/", block_private=True)

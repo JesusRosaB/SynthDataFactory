@@ -7,6 +7,11 @@ import math
 import unicodedata
 from xml.sax.saxutils import escape as xml_escape
 
+from contextlib import contextmanager
+
+from rq.timeouts import BaseTimeoutException
+
+from core.redaction import describe_error, tracebacks_enabled
 from logging_setup import get_logger
 from security import ssrf
 from security.paths import owner_key, safe_name
@@ -41,6 +46,28 @@ try:
     import mysql.connector as mysql_connector
 except ImportError:
     mysql_connector = None
+
+
+class SinkError(Exception):
+    """Failure whose text is safe to show to the user (no driver detail)."""
+
+
+@contextmanager
+def _generic_errors(message: str, secrets: tuple = ()):
+    """Turn any driver failure into SinkError(message); full detail only goes to the server log.
+
+    Raw driver text reveals which hosts/ports are reachable, so it never reaches the user.
+    """
+    try:
+        yield
+    except BaseTimeoutException:
+        raise
+    except SinkError:
+        raise
+    except Exception as e:
+        detail = describe_error(e, {f"s{i}_password": v for i, v in enumerate(secrets) if v}, limit=500)
+        logger.warning("%s (%s)", message, detail, exc_info=tracebacks_enabled())
+        raise SinkError(message) from None
 
 
 class DataSink(ABC):
@@ -244,6 +271,11 @@ class FileSink(DataSink):
             self.file.close()
 
 
+class _Redirect(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
 class HttpSink(DataSink):
     def __init__(self, url):
         ssrf.validate_url(url)
@@ -262,6 +294,11 @@ class HttpSink(DataSink):
         try:
             resp = requests.post(self.url, json=data, timeout=2, allow_redirects=False)
             resp.raise_for_status()
+            code = getattr(resp, "status_code", None)
+            if isinstance(code, int) and 300 <= code < 400:
+                raise _Redirect(code)
+        except _Redirect as e:
+            raise RuntimeError(f"HTTP sink request failed: HTTP {e.code} (redirects are not followed)") from None
         except requests.HTTPError as e:
             # exception text embeds the URL (which may carry a secret): expose only type + status
             code = (
@@ -279,33 +316,39 @@ class KafkaSink(DataSink):
     def __init__(self, bootstrap_servers, topic):
         if not KafkaProducer:
             raise Exception("kafka-python no instalado")
-        self.producer = KafkaProducer(
-            bootstrap_servers=bootstrap_servers, value_serializer=lambda v: json.dumps(v).encode("utf-8")
-        )
+        with _generic_errors("Could not connect to kafka target"):
+            self.producer = KafkaProducer(
+                bootstrap_servers=bootstrap_servers, value_serializer=lambda v: json.dumps(v).encode("utf-8")
+            )
         self.topic = topic
 
     def send(self, data: dict):
-        self.producer.send(self.topic, data)
+        with _generic_errors("kafka write failed"):
+            self.producer.send(self.topic, data)
 
     def close(self):
-        self.producer.flush()
-        self.producer.close()
+        with _generic_errors("kafka close failed"):
+            self.producer.flush()
+            self.producer.close()
 
 
 class RabbitMQSink(DataSink):
     def __init__(self, host, queue_name):
         if not pika:
             raise Exception("pika no instalado")
-        self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
-        self.channel = self.connection.channel()
         self.queue = queue_name
-        self.channel.queue_declare(queue=self.queue)
+        with _generic_errors("Could not connect to rabbitmq target"):
+            self.connection = pika.BlockingConnection(pika.ConnectionParameters(host=host))
+            self.channel = self.connection.channel()
+            self.channel.queue_declare(queue=self.queue)
 
     def send(self, data: dict):
-        self.channel.basic_publish(exchange="", routing_key=self.queue, body=json.dumps(data))
+        with _generic_errors("rabbitmq write failed"):
+            self.channel.basic_publish(exchange="", routing_key=self.queue, body=json.dumps(data))
 
     def close(self):
-        self.connection.close()
+        with _generic_errors("rabbitmq close failed"):
+            self.connection.close()
 
 
 class MqttSink(DataSink):
@@ -315,15 +358,18 @@ class MqttSink(DataSink):
         version = getattr(mqtt, "CallbackAPIVersion", None)  # paho-mqtt >= 2 needs it; 1.x has no such enum
         self.client = mqtt.Client(version.VERSION2) if version else mqtt.Client()
         self.topic = topic
-        self.client.connect(host, int(port), 60)
-        self.client.loop_start()
+        with _generic_errors("Could not connect to mqtt target"):
+            self.client.connect(host, int(port), 60)
+            self.client.loop_start()
 
     def send(self, data: dict):
-        self.client.publish(self.topic, json.dumps(data))
+        with _generic_errors("mqtt write failed"):
+            self.client.publish(self.topic, json.dumps(data))
 
     def close(self):
-        self.client.loop_stop()
-        self.client.disconnect()
+        with _generic_errors("mqtt close failed"):
+            self.client.loop_stop()
+            self.client.disconnect()
 
 
 class ConsoleSink(DataSink):
@@ -340,10 +386,13 @@ class PostgreSQLSink(DataSink):
             raise Exception("psycopg2-binary no instalado")
 
         self.table = _validate_identifier(table, "Nombre de tabla PostgreSQL")
-        self.conn = psycopg2.connect(host=host, port=int(port), dbname=database, user=user, password=password)
-        self.conn.autocommit = True
-        self.cur = self.conn.cursor()
+        with _generic_errors("Could not connect to postgres target", (password,)):
+            self.conn = psycopg2.connect(host=host, port=int(port), dbname=database, user=user, password=password)
+            self.conn.autocommit = True
+            self.cur = self.conn.cursor()
+            self._create_table()
 
+    def _create_table(self):
         create_stmt = psycopg2_sql.SQL(
             """
             CREATE TABLE IF NOT EXISTS {} (
@@ -359,13 +408,15 @@ class PostgreSQLSink(DataSink):
         insert_stmt = psycopg2_sql.SQL("INSERT INTO {} (payload) VALUES (%s)").format(
             psycopg2_sql.Identifier(self.table)
         )
-        self.cur.execute(insert_stmt, [json.dumps(data, ensure_ascii=False)])
+        with _generic_errors("postgres write failed"):
+            self.cur.execute(insert_stmt, [json.dumps(data, ensure_ascii=False)])
 
     def close(self):
-        try:
-            self.cur.close()
-        finally:
-            self.conn.close()
+        with _generic_errors("postgres close failed"):
+            try:
+                self.cur.close()
+            finally:
+                self.conn.close()
 
 
 class MongoDBSink(DataSink):
@@ -377,14 +428,17 @@ class MongoDBSink(DataSink):
             raise ValueError("Nombre de base de datos MongoDB requerido")
         if not collection:
             raise ValueError("Nombre de colección MongoDB requerido")
-        self.client = pymongo.MongoClient(uri)
-        self.collection = self.client[database][collection]
+        with _generic_errors("Could not connect to mongodb target", (uri,)):
+            self.client = pymongo.MongoClient(uri)
+            self.collection = self.client[database][collection]
 
     def send(self, data: dict):
-        self.collection.insert_one(data)
+        with _generic_errors("mongodb write failed", ()):
+            self.collection.insert_one(data)
 
     def close(self):
-        self.client.close()
+        with _generic_errors("mongodb close failed"):
+            self.client.close()
 
 
 class MySQLSink(DataSink):
@@ -393,28 +447,33 @@ class MySQLSink(DataSink):
             raise Exception("mysql-connector-python no instalado")
 
         self.table = _validate_identifier(table, "Nombre de tabla MySQL")
-        self.conn = mysql_connector.connect(
-            host=host, port=int(port), database=database, user=user, password=password, autocommit=True
-        )
-        self.cur = self.conn.cursor()
-        self.cur.execute(
-            f"""
-            CREATE TABLE IF NOT EXISTS `{self.table}` (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                payload JSON NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        with _generic_errors("Could not connect to mysql target", (password,)):
+            self.conn = mysql_connector.connect(
+                host=host, port=int(port), database=database, user=user, password=password, autocommit=True
             )
-            """
-        )
+            self.cur = self.conn.cursor()
+            self.cur.execute(
+                f"""
+                CREATE TABLE IF NOT EXISTS `{self.table}` (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    payload JSON NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
 
     def send(self, data: dict):
-        self.cur.execute(f"INSERT INTO `{self.table}` (payload) VALUES (%s)", [json.dumps(data, ensure_ascii=False)])
+        with _generic_errors("mysql write failed"):
+            self.cur.execute(
+                f"INSERT INTO `{self.table}` (payload) VALUES (%s)", [json.dumps(data, ensure_ascii=False)]
+            )
 
     def close(self):
-        try:
-            self.cur.close()
-        finally:
-            self.conn.close()
+        with _generic_errors("mysql close failed"):
+            try:
+                self.cur.close()
+            finally:
+                self.conn.close()
 
 
 # Factory

@@ -12,18 +12,25 @@ obvious attack surface; this document states what is protected and, just as impo
   `${DATA_DIR}/.sdf_secret_key` (shared by API and worker through the `data_output` mount; the dotfile is
   not listed and not downloadable).
 - **SSRF**: HTTP sink targets are validated (scheme, ambiguous URL parsing, literal/decimal/hex IPs,
-  resolved addresses). Link-local and cloud-metadata addresses (169.254.0.0/16, fe80::/10) are always rejected; loopback and private
-  ranges (127/8, RFC1918, 100.64/10, ::1, fc00::/7) are allowed by default (local test targets) and rejected
-  when `SDF_BLOCK_PRIVATE_TARGETS=true`. Enable it on any shared deployment. Redirects are not followed and the host is re-resolved
+  resolved addresses). Link-local and cloud-metadata addresses (169.254.0.0/16, fe80::/10) are always rejected, also
+  when embedded in IPv6 (IPv4-mapped, IPv4-compatible `::a.b.c.d`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`). Loopback and private
+  ranges (127/8, RFC1918, 100.64/10, ::1, fc00::/7) are rejected when `SDF_BLOCK_PRIVATE_TARGETS=true`, which is the
+  default in `docker-compose.yml` (the code default, used outside compose, is false; set `SDF_BLOCK_PRIVATE_TARGETS=false` to
+  target local services). Redirects are not followed (a 3xx answer counts as a failed send) and the host is re-resolved
   before every send.
 - **Downloads**: the frontend requests a single-use token (`POST /api/files/download-token/{file}`, valid
   60 s, bound to user + file) and downloads with `?dl=<token>`. The long-lived auth token never appears in a URL.
 - **Path safety**: user/simulation names are sanitised and every file path is resolved inside the data dir.
 - **Rate limiting** (Redis fixed window): login (per IP + account, per minute), registration (per IP, per
   hour), download tokens (per user, per minute), AI schema generation (per user, per minute).
-- **Quotas**: max records, devices, concurrent simulations and storage per user.
+- **Quotas**: max records, devices, concurrent simulations and storage per user. Storage is checked at start and again while a
+  file run is writing (every 100 rows and at the end); a run that exceeds it stops as `error` ("storage quota exceeded"). `delay_seconds`
+  is capped at 3600 and `total_records * delay_seconds` must fit in `SDF_JOB_TIMEOUT_SECONDS`. Request sizes are capped (100 fields,
+  64-char field names, 1000 options of 256 chars, 2000-char AI descriptions).
 - **Redis** requires a password (`REDIS_PASSWORD`, mandatory in `docker-compose.yml`) and is not published
   on a host port.
+- **Sink errors**: for postgres, mysql, mongodb, kafka, rabbitmq and mqtt the user only sees a generic message ("Could not connect to <sink> target",
+  "<sink> write failed"), so error text cannot be used to probe open/closed ports; the detail stays in the server log.
 - **Logging**: driver errors are redacted; tracebacks are only logged when `SDF_LOG_TRACEBACKS` is truthy.
 
 ## Environment variables
@@ -37,7 +44,7 @@ Set them in `.env` (never commit it). Empty means default.
 | `SDF_SECRET_KEY_FILE` | `${DATA_DIR}/.sdf_secret_key` | Where the generated key is stored |
 | `GROQ_API_KEY` | empty | AI schema generation |
 | `AUTH_TOKEN_TTL_SECONDS` | 604800 | Login token lifetime |
-| `SDF_BLOCK_PRIVATE_TARGETS` | false | Also reject RFC1918/private HTTP sink targets |
+| `SDF_BLOCK_PRIVATE_TARGETS` | false (code) / true (compose) | Also reject RFC1918/private HTTP sink targets |
 | `SDF_MAX_RECORDS` | 10000000 | Records per simulation |
 | `SDF_MAX_DEVICES` | 10000 | Devices per simulation |
 | `SDF_MAX_CONCURRENT_PER_USER` | 5 | Active simulations per user |
