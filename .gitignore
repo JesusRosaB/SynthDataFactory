@@ -4,13 +4,15 @@ __pycache__/
 *$py.class
 *.so
 .Python
-build/
+/build/
+/backend/build/
 develop-eggs/
 dist/
-downloads/
+/downloads/
 eggs/
 .eggs/
-lib/
+/lib/
+/backend/lib/
 lib64/
 parts/
 sdist/
@@ -36,10 +38,15 @@ docker-compose.override.yml
 
 # --- Simulador DATA (La parte importante) ---
 # Ignorar archivos sueltos de datos si se generan por error en la raíz
-*.json
-*.csv
-*.xml
-*.toml
+/*.json
+/*.csv
+/*.xml
+/*.toml
+/backend/*.json
+/backend/*.csv
+/backend/*.xml
+/backend/*.toml
+!/docs/**
 
 # Ignorar TODO el contenido de la carpeta de salida...
 data_output/*
@@ -74,4 +81,4 @@ celerybeat-schedule
 # --- SDD / secrets ---
 .superpowers/
 .sdf_secret_key
-!ruff.toml
+!/backend/ruff.toml
