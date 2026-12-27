@@ -90,7 +90,7 @@ def test_recovering_sink_completes_with_error_count(env, monkeypatch):
     sink = StubSink(fail_first=3)
     run(monkeypatch, sink, total_records=10)
     d = h(r)
-    assert d["status"] == "completed" and d["errors"] == "3" and d["current"] == "10"
+    assert d["status"] == "completed" and d["errors"] == "3" and d["current"] == "7"
     assert sink.sent == 7 and sink.closed == 1
     e = hist(r)
     assert e["status"] == "completed" and e["completed_records"] == 7 and e["errors"] == 3
@@ -516,7 +516,7 @@ def test_http_500_counts_as_error_and_200_is_ok(env, monkeypatch):
 
     monkeypatch.setattr(sinks.requests, "post", lambda url, **kw: Resp(500))
     run(monkeypatch, sinks.HttpSink("http://127.0.0.1:9000/x"), total_records=4)
-    assert h(r)["status"] == "completed" and h(r)["errors"] == "4"
+    assert h(r)["status"] == "error" and h(r)["errors"] == "4"
 
     r.delete(KEY)
     r.hset(KEY, mapping={"owner": "alice", "name": "n", "status": "queued", "total": 0, "current": 0})
@@ -540,3 +540,72 @@ def test_job_timeout_marks_error_and_finalizes(env, monkeypatch):
     assert sink.calls == 1 and sink.closed == 1
     e = hist(r)
     assert e["status"] == "error" and e["last_error"] == "job timeout"
+
+
+# ---- release: all-rows-failed, final current, in-run storage quota ----
+
+
+def test_all_rows_failed_below_limit_ends_error(env, monkeypatch):
+    r, _ = env
+    monkeypatch.setenv("SDF_MAX_CONSECUTIVE_ERRORS", "100")
+    sink = StubSink(fail_all=True)
+    run(monkeypatch, sink, total_records=5)
+    d = h(r)
+    assert d["status"] == "error"
+    assert d["errors"] == "5" and d["current"] == "0"
+    assert d["last_error"] and "pw123" not in d["last_error"]
+    e = hist(r)
+    assert e["status"] == "error" and e["completed_records"] == 0 and e["errors"] == 5 and e["last_error"]
+
+
+def test_partial_failures_still_complete_with_current_sent(env, monkeypatch):
+    r, _ = env
+    monkeypatch.setenv("SDF_MAX_CONSECUTIVE_ERRORS", "100")
+    sink = StubSink(fail_first=2)
+    run(monkeypatch, sink, total_records=5)
+    d = h(r)
+    assert d["status"] == "completed" and d["errors"] == "2"
+    assert d["current"] == "3"  # rows actually sent, not total
+    assert hist(r)["completed_records"] == 3
+
+
+def test_storage_quota_enforced_during_run(env, monkeypatch, tmp_path):
+    r, _ = env
+    monkeypatch.setattr(worker.Config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(worker, "QUOTA_CHECK_ROWS", 10)
+    monkeypatch.setenv("SDF_MAX_USER_STORAGE_MB", "1")
+    big = "x" * 20000
+    fields = [{"name": "c", "type": "choice", "options": [big]}]
+    config = {
+        "total_records": 500,
+        "schema_fields": fields,
+        "owner_user": "alice",
+        "target_type": "file",
+        "file_format": "json",
+        "simulation_name": "q",
+    }
+    worker.simulation_task(SID, config)
+    d = h(r)
+    assert d["status"] == "error"
+    assert "storage quota exceeded" in d["last_error"]
+    assert int(d["current"]) < 500
+    assert hist(r)["status"] == "error"
+    # the output file is closed and still valid JSON
+    f = next(tmp_path.glob("*.json"))
+    json.loads(f.read_text(encoding="utf-8"))
+
+
+def test_storage_quota_not_triggered_under_limit(env, monkeypatch, tmp_path):
+    r, _ = env
+    monkeypatch.setattr(worker.Config, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(worker, "QUOTA_CHECK_ROWS", 10)
+    config = {
+        "total_records": 30,
+        "schema_fields": [{"name": "a", "type": "int"}],
+        "owner_user": "alice",
+        "target_type": "file",
+        "file_format": "csv",
+        "simulation_name": "ok",
+    }
+    worker.simulation_task(SID, config)
+    assert h(r)["status"] == "completed"

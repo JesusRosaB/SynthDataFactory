@@ -9,7 +9,7 @@ from rq import Worker
 from rq.timeouts import BaseTimeoutException
 
 from config import Config, env_int
-from core import state
+from core import quotas, state
 from core.generator import generate_row
 from core.heartbeat import Heartbeat, HeartbeatThread, retry_redis
 from core.redaction import describe_error, tracebacks_enabled
@@ -24,6 +24,7 @@ UNREADABLE = "?"  # status could not be read (Redis error)
 GONE_AFTER_READS = 20  # consecutive missing/unreadable reads before a wait loop gives up
 PROGRESS_SECONDS = 0.5
 PROGRESS_ROWS = 10
+QUOTA_CHECK_ROWS = 100  # re-check the owner's storage quota every N rows (and at the end)
 
 
 def _r():
@@ -93,6 +94,7 @@ class RunState:
     consecutive: int = 0
     last_error: str = ""
     failed: bool = False
+    stopped: bool = False
 
 
 def _fail_run(sim_id, config, start_time, total, schema, msg, from_states):
@@ -163,6 +165,27 @@ def _write_progress(status_key, current):
         logger.warning("progress write failed: %s", type(e).__name__)
 
 
+def _storage_exceeded(config, sink, rs) -> bool:
+    """File targets only: True (and marks the run failed) once the owner's quota is used up."""
+    if config.get("target_type", "file") != "file":
+        return False
+    flush = getattr(getattr(sink, "file", None), "flush", None)
+    try:
+        if flush:
+            flush()
+        used = quotas.user_storage_bytes(config.get("owner_user") or "anon", Config.DATA_DIR)
+    except (OSError, ValueError):
+        return False
+    limit_mb = env_int("SDF_MAX_USER_STORAGE_MB", 2048)
+    if used < limit_mb * 1024 * 1024:
+        return False
+    rs.failed = True
+    rs.errors += 1
+    rs.last_error = f"storage quota exceeded ({limit_mb} MB)"
+    logger.warning("sim %s: %s", config.get("simulation_name", ""), rs.last_error)
+    return True
+
+
 def _run_loop(sim_id, config, sink, rs, hb, limit):
     status_key = f"sim_status:{sim_id}"
     total = config.get("total_records", 100)
@@ -178,6 +201,7 @@ def _run_loop(sim_id, config, sink, rs, hb, limit):
         hb.beat()
         if _should_stop(sim_id, hb):
             logger.info("sim %s: stop detected at row %d", sim_id, i)
+            rs.stopped = True
             return
         try:
             sink.send(generate_row(schema, sensor_pool=sensor_pool, step=i))
@@ -195,8 +219,14 @@ def _run_loop(sim_id, config, sink, rs, hb, limit):
             _write_progress(status_key, i + 1)
             last_progress = now
 
-        if delay > 0 and i < total - 1 and smart_sleep(delay, sim_id, hb):
+        if (i + 1) % QUOTA_CHECK_ROWS == 0 and _storage_exceeded(config, sink, rs):
             return
+
+        if delay > 0 and i < total - 1 and smart_sleep(delay, sim_id, hb):
+            rs.stopped = True
+            return
+
+    _storage_exceeded(config, sink, rs)
 
 
 def simulation_task(sim_id, config):
@@ -281,7 +311,11 @@ def _execute(sim_id, config, start_time, total, schema):
             if not rs.last_error:
                 rs.last_error = describe_error(e, config)
 
-    extra = {"errors": rs.errors}
+    if not rs.failed and not rs.stopped and rs.sent == 0 and rs.errors > 0:
+        rs.failed = True  # every row failed: not a success, even below the consecutive-error limit
+        rs.last_error = rs.last_error or "All rows failed"
+
+    extra = {"errors": rs.errors, "current": rs.sent}
     if rs.last_error:
         extra["last_error"] = rs.last_error
     try:
@@ -291,7 +325,7 @@ def _execute(sim_id, config, start_time, total, schema):
             )
         else:
             done = retry_redis(
-                lambda: state.transition(_r(), sim_id, "completed", {"running", "paused"}, current=total, **extra),
+                lambda: state.transition(_r(), sim_id, "completed", {"running", "paused"}, **extra),
                 _sleep,
             )
             if not done:  # stop requested: the sink is closed now, so the output is final

@@ -29,7 +29,7 @@ def user_storage_bytes(user: str, data_dir: str) -> int:
             continue
         try:
             if entry.is_file(follow_symlinks=False):
-                total += entry.stat(follow_symlinks=False).st_size
+                total += os.lstat(entry.path).st_size  # fresh size (DirEntry.stat can lag on Windows)
         except OSError:
             continue
     return total
