@@ -161,6 +161,7 @@
                             <strong class="text-truncate" style="max-width: 140px;">{{ sim.name }}</strong>
                             <span class="badge" :class="statusBadge(sim.status)">{{ sim.status }}</span>
                         </div>
+                        <div v-if="sim.status=='error' && sim.last_error" class="small text-danger text-break mb-1" :title="sim.last_error"><i class="bi bi-exclamation-triangle"></i> {{ sim.last_error }}</div>
                         <div class="progress" style="height: 6px;">
                             <div class="progress-bar progress-bar-striped progress-bar-animated" :style="{width: (sim.current / sim.total * 100) + '%'}"></div>
                         </div>
@@ -339,6 +340,7 @@
                             </div>
                             <span class="badge" :class="statusBadge(item.status)">{{ item.status }}</span>
                         </div>
+                        <div v-if="item.status=='error' && item.last_error" class="small text-danger text-break mb-1" :title="item.last_error"><i class="bi bi-exclamation-triangle"></i> {{ item.last_error }}</div>
 
                         <div class="row g-1 small">
                             <div class="col-6">
