@@ -1,69 +1,103 @@
 # 🏭 SynthDataFactory
 
+[![CI](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml/badge.svg)](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml)
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-green.svg)](LICENSE)
+[![Versión](https://img.shields.io/badge/versi%C3%B3n-3.0.0-blue.svg)](CHANGELOG.md)
+
 [🇪🇸 Español](README.md) | [🇬🇧 English](README.en.md)
+
+![Demo: registro, diseño del esquema, lanzamiento, progreso y descarga del fichero generado](docs/assets/hero.gif)
+
+**Generador open source de datos sintéticos.**
+
+**SynthDataFactory** es una plataforma Open Source, contenerizada y basada en eventos para generar datasets complejos, simular tráfico IoT y probar sistemas de Big Data en tiempo real.
+
+> **v3.0.0 es la versión de endurecimiento y fiabilidad**: no añade tipos de datos ni conectores nuevos, sino que hace que lo que ya existía sea seguro de ejecutar y se comporte correctamente (contraseña obligatoria en Redis, secretos cifrados, protección SSRF, cuotas y límites de peticiones, ficheros de salida siempre válidos, estados honestos). Hay cambios que rompen compatibilidad: lee el [CHANGELOG](CHANGELOG.md) y las [notas de seguridad](docs/SECURITY.md) antes de actualizar una instalación existente.
 
 ---
 
-**The Ultimate Open Source Synthetic Data Generator.**
+## ⚡ Inicio rápido (60 segundos)
 
-**SynthDataFactory** es una plataforma Open Source, contenerizada y basada en eventos para generar datasets complejos, simular tráfico IoT y probar sistemas de Big Data en tiempo real.
+Necesitas [Docker](https://docs.docker.com/get-docker/) con Docker Compose v2 (`docker compose`) y `git`.
+
+```bash
+git clone https://github.com/JesusRosaB/SynthDataFactory.git
+cd SynthDataFactory
+cp .env.example .env
+sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=$(openssl rand -hex 32)|" .env   # en macOS: sed -i '' ...
+docker compose up -d --build
+```
+
+Abre **http://localhost**, pulsa **Crear cuenta** (usuario de 3+ caracteres, contraseña de 8+), diseña tu esquema y pulsa **LANZAR AHORA**.
+
+<details>
+<summary>Windows (PowerShell)</summary>
+
+```powershell
+git clone https://github.com/JesusRosaB/SynthDataFactory.git
+cd SynthDataFactory
+Copy-Item .env.example .env
+(Get-Content .env) -replace '^REDIS_PASSWORD=.*', "REDIS_PASSWORD=$(python -c 'import secrets; print(secrets.token_hex(32))')" | Set-Content .env
+docker compose up -d --build
+```
+
+</details>
+
+![Terminal: clonar, crear .env, docker compose up y comprobar que la web responde (grabación renderizada con la salida real de los comandos)](docs/assets/install-terminal.gif)
+
+*La animación es una grabación de terminal renderizada a partir de la salida real de estos comandos (las líneas de compilación de imágenes se resumen con una marca explícita).*
 
 ---
 
 ## 📋 Características Principales
 
-Este no es un simple script de Python. Es una arquitectura completa de microservicios diseñada para escalabilidad y facilidad de uso.
+Este no es un simple script de Python. Es una arquitectura de servicios contenerizados (Nginx, API, Redis y workers) pensada para ser fácil de usar y de escalar.
 
-- **🎨 Diseño Visual No-Code**: Interfaz web intuitiva (Vue.js + Bootstrap 5) para diseñar tus modelos de datos sin programar.
+- **🎨 Diseño Visual No-Code**: Interfaz web (Vue.js + Bootstrap 5) para diseñar tus modelos de datos sin programar.
 
-- **💾 Persistencia Inteligente**: 
-  - **Auto-guardado**: Tu configuración se guarda automáticamente mientras trabajas.
+- **💾 Persistencia Inteligente**:
+  - **Auto-guardado**: Tu configuración se guarda automáticamente en el navegador mientras trabajas.
   - **Plantillas Reutilizables**: Guarda, carga y duplica configuraciones con nombres personalizados.
   - **Exportar/Importar**: Comparte configuraciones entre equipos como archivos JSON.
 
-- **📤 Multi-Salida (Sinks)**: Envía datos a donde necesites:
-  - **📂 Archivos**: JSON, CSV, XML, TOML y TOON (Descarga directa).
+- **📤 Multi-Salida (Sinks)**: 8 destinos:
+  - **📂 Archivos** en 5 formatos: JSON, CSV, XML, TOML y TOON (descarga directa).
   - **🗄️ Bases de Datos**: PostgreSQL, MongoDB y MySQL.
   - **📡 IoT/Messaging**: MQTT, Kafka, RabbitMQ.
   - **🌐 Web**: HTTP Webhooks (POST).
 
-- **🤖 Generación Inteligente**:
-  - Tipos de datos realistas (Nombres, Emails, UUID, Geo, IPs, empresa, profesión, URL, IBAN).
-  - Distribuciones ponderadas (Ej: 80% "OK", 20% "Error").
-  - Rangos numéricos, fechas dinámicas y nulos configurables (% de suciedad).
+- **🤖 Generación Inteligente**: 20 tipos de campo (ver la [tabla de tipos](#tipos-de-campo)), distribuciones ponderadas (p. ej. 80 % "OK", 20 % "Error"), rangos numéricos, series temporales sintéticas y porcentaje de nulos configurable por campo.
 
-- **✨ Asistente IA (GROQ)**: Genera esquemas y sugiere sink/config desde lenguaje natural con `/api/ai/generate-schema`.
+- **✨ Asistente IA (Groq)**: genera esquemas y sugiere sink/config desde lenguaje natural. Es **opcional** y requiere una API key propia (ver [AI_ASSISTANT.md](AI_ASSISTANT.md)); sin clave el botón no aparece.
 
-- **⚡ Arquitectura No Bloqueante**: Usa Redis y Workers en segundo plano. Puedes lanzar 50 simulaciones simultáneas sin que la interfaz se congele.
+- **⚡ Arquitectura No Bloqueante**: la API encola las simulaciones en Redis y un worker en segundo plano las ejecuta, así que la interfaz no se congela. Por defecto hay **un único worker** (una simulación se ejecuta a la vez, el resto espera en cola); para ejecutar varias en paralelo escala los workers (`docker compose up -d --scale backend-worker=3`). Cada usuario puede tener hasta 5 simulaciones activas (`SDF_MAX_CONCURRENT_PER_USER`).
 
-- **🎛️ Control Total**: Start, Pause, Resume, Stop (inmediato), historial y estadísticas.
+- **🎛️ Control**: Start, Pause, Resume y Stop (con estado intermedio `stopping`), histórico y estadísticas.
 
-- **🔐 Autenticación Multi-Usuario**: Registro/login con token y aislamiento por usuario para simulaciones, histórico y ficheros.
+- **🔐 Multi-Usuario**: registro/login con token y aislamiento por usuario de simulaciones, histórico y ficheros. Cuotas y límites de peticiones.
 
-- **🏭 Modo Multi-Sensor**: Simula flotas de dispositivos (1 a 1000+) inyectando IDs únicos rotativos.
+- **🏭 Modo Multi-Sensor**: simula flotas de dispositivos (1-50 desde la interfaz, hasta `SDF_MAX_DEVICES` = 10 000 desde la API) inyectando IDs únicos rotativos en `sensor_id`.
 
-- **🔍 Vista Previa**: Visualiza cómo será el JSON generado antes de lanzar la simulación.
-
-- **✅ Validación Automática**: El sistema verifica que la configuración sea válida antes de ejecutar.
+- **🔍 Vista Previa** y **✅ Validación** de la configuración antes de lanzar.
 
 ---
 
 ## 🏗️ Arquitectura
 
-El sistema se compone de 4 contenedores orquestados:
+El sistema se compone de 4 servicios orquestados con Docker Compose:
 
-- **Frontend (Nginx)**: Sirve la UI y actúa como Proxy Inverso.
-- **API (FastAPI)**: Recibe las órdenes y gestiona los ficheros.
-- **Redis**: Broker de mensajería y almacenamiento de estado en memoria.
-- **Worker (Python RQ)**: El "obrero" que ejecuta la generación masiva de datos y gestiona las conexiones (Kafka, MQTT, etc.).
+- **Frontend (Nginx)**: sirve la UI (con sus dependencias incluidas, funciona sin Internet) y actúa como proxy inverso hacia la API.
+- **API (FastAPI)**: recibe las órdenes, valida, aplica cuotas y gestiona los ficheros.
+- **Redis**: broker de mensajería y almacenamiento de estado (protegido con contraseña, sin puerto publicado en el host).
+- **Worker (Python RQ)**: ejecuta la generación y gestiona las conexiones (Kafka, MQTT, etc.).
 
 ```mermaid
 graph LR
-    User[👤 Usuario] -->|HTTP| Frontend[Nginx Frontend]
-    Frontend -->|Proxy| API[FastAPI Backend]
+    User[👤 Usuario] -->|HTTP :80| Frontend[Nginx Frontend]
+    Frontend -->|Proxy /api| API[FastAPI Backend]
     API -->|Encola Tareas| Redis[(Redis)]
     Redis -->|Consume Jobs| Worker[RQ Worker]
-    Worker -->|Genera Datos| Sinks[📂 Files / 📡 Kafka / 🌐 HTTP]
+    Worker -->|Genera Datos| Sinks[📂 Files / 📡 Kafka / 🌐 HTTP / 🗄️ DB]
 ```
 
 ---
@@ -72,7 +106,9 @@ graph LR
 
 ### Requisitos Previos
 
-- Docker y Docker Compose instalados.
+- Docker con Docker Compose v2 (comando `docker compose`, no el antiguo `docker-compose`).
+- `git`.
+- Puertos **80** (web) y **8000** (API, solo en `127.0.0.1`) libres en tu máquina.
 
 ### Pasos
 
@@ -83,37 +119,84 @@ git clone https://github.com/JesusRosaB/SynthDataFactory.git
 cd SynthDataFactory
 ```
 
-2. **Arrancar los servicios**:
+2. **Crear el fichero `.env`** (obligatorio: sin él `docker compose` falla con `required variable REDIS_PASSWORD is missing`):
 
 ```bash
-docker-compose up --build
+cp .env.example .env                      # PowerShell: Copy-Item .env.example .env
 ```
 
-3. **Acceder a la plataforma**: 
+   Genera una contraseña aleatoria para Redis y pégala en `REDIS_PASSWORD=` dentro de `.env`:
 
-Abre tu navegador y ve a: 👉 **http://localhost**
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
 
-API Docs:
-- Swagger UI (ES): `http://localhost/docs`
-- Swagger UI (EN): `http://localhost/en/docs`
-- ReDoc: `http://localhost/redoc`
+   `REDIS_PASSWORD` es la **única variable obligatoria**; todas las demás son opcionales y vienen comentadas con su valor por defecto en `.env.example`. El fichero `.env` está en `.gitignore`: no lo subas a git.
 
-Documentación IA:
-- `AI_ASSISTANT.md` (ES)
-- `AI_ASSISTANT.en.md` (EN)
+3. **Arrancar los servicios**:
 
-## 🔒 Configuración / Seguridad
+```bash
+docker compose up -d --build
+```
 
-Copia las variables a un fichero `.env` (no lo subas a git). Ver [docs/SECURITY.md](docs/SECURITY.md) para el detalle.
+4. **Acceder a la plataforma**: abre 👉 **http://localhost**
 
-- **`REDIS_PASSWORD`** es obligatoria: `docker-compose` no arranca sin ella (Redis usa `requirepass`).
-- Los secretos de los sinks (contraseñas, URIs) se cifran con Fernet. La clave sale de `SDF_SECRET_KEY` o se genera en `data_output/.sdf_secret_key`. **Haz copia de esa clave**: si se pierde, los secretos guardados no se pueden descifrar.
-- Variables opcionales: `SDF_BLOCK_PRIVATE_TARGETS`, `SDF_MAX_RECORDS`, `SDF_MAX_DEVICES`, `SDF_MAX_CONCURRENT_PER_USER`, `SDF_MAX_USER_STORAGE_MB`, `SDF_JOB_TIMEOUT_SECONDS`, `SDF_MAX_CONSECUTIVE_ERRORS`, `SDF_HEARTBEAT_STALE_SECONDS`, `SDF_LOG_LEVEL`, `SDF_AI_RATE_LIMIT`.
-- El puerto de la API (8000) solo se publica en `127.0.0.1`; usa el frontend (puerto 80) o un proxy inverso que **sobrescriba** `X-Real-IP`. La API solo confia en `X-Real-IP` si el origen de la conexion es privado/loopback. Ver `docs/SECURITY.md`.
-- **Descargas**: el botón de descarga pide un token de un solo uso (60 s, ligado a usuario y fichero) y descarga con `?dl=<token>`; el token de sesión nunca va en la URL.
+5. **Crear tu usuario**: no existen credenciales por defecto. Pulsa **Crear cuenta** en el modal de acceso; el registro te deja con la sesión iniciada. El usuario se normaliza a minúsculas y a los caracteres `[a-z0-9_-]` (mínimo 3), la contraseña debe tener al menos 8 caracteres, y los nombres que terminan en `-` seguido de 8 caracteres hexadecimales están reservados.
+
+![Modal de registro de usuario](docs/assets/02-register.png)
+
+La documentación interactiva de la API (Swagger UI en `/docs`, `/en/docs`; ReDoc en `/redoc`) carga sus recursos desde un CDN, así que esas páginas sí necesitan Internet; la aplicación web no.
+
+### Cambiar los puertos
+
+Si el puerto 80 (o el 8000) está ocupado, edita `docker-compose.yml` y cambia el lado izquierdo del mapeo, por ejemplo `"8080:80"` en el servicio `frontend` (la web pasa a estar en http://localhost:8080) o `"127.0.0.1:8001:8000"` en `backend-api`. Después ejecuta `docker compose up -d`.
+
+### Operación diaria
+
+```bash
+docker compose ps                               # estado de los servicios
+docker compose logs -f backend-worker           # logs del worker (también: backend-api, frontend, redis)
+docker compose up -d --scale backend-worker=3   # 3 workers = hasta 3 simulaciones a la vez
+docker compose down                             # parar (conserva datos); añade -v para borrar también Redis
+```
+
+Tras cambiar `.env` ejecuta `docker compose up -d` (un simple `restart` **no** relee `.env`).
+
+---
+
+## 🔒 Configuración y Seguridad
+
+Todas las variables se definen en `.env` (plantilla: [.env.example](.env.example)). Vacío = valor por defecto. Detalle completo del modelo de seguridad y de sus límites: [docs/SECURITY.md](docs/SECURITY.md).
+
+| Variable | Por defecto | Descripción |
+|---|---|---|
+| `REDIS_PASSWORD` | **obligatoria** | Contraseña de Redis (`requirepass` y clientes) |
+| `GROQ_API_KEY` | vacía | Activa el Asistente IA |
+| `SDF_SECRET_KEY` | fichero autogenerado | Clave Fernet para cifrar secretos de los sinks |
+| `SDF_SECRET_KEY_FILE` | `data_output/.sdf_secret_key` | Dónde se guarda la clave autogenerada |
+| `AUTH_TOKEN_TTL_SECONDS` | 604800 (7 días) | Vida del token de sesión |
+| `SDF_BLOCK_PRIVATE_TARGETS` | `true` (compose) | Rechaza destinos HTTP en loopback/redes privadas |
+| `SDF_MAX_RECORDS` | 10000000 | Registros por simulación |
+| `SDF_MAX_DEVICES` | 10000 | Dispositivos por simulación |
+| `SDF_MAX_CONCURRENT_PER_USER` | 5 | Simulaciones activas por usuario |
+| `SDF_MAX_USER_STORAGE_MB` | 2048 | Almacenamiento de salida por usuario |
+| `SDF_JOB_TIMEOUT_SECONDS` | 86400 | Timeout del job (`registros × delay` debe caber) |
+| `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Errores seguidos del sink antes de fallar |
+| `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Sin latido del worker = simulación en `error` |
+| `SDF_LOGIN_RATE_LIMIT` | 5 | Intentos de login por minuto (IP + cuenta) |
+| `SDF_REGISTER_RATE_LIMIT` | 10 | Registros por hora y IP |
+| `SDF_DOWNLOAD_TOKEN_RATE_LIMIT` | 60 | Tokens de descarga por minuto y usuario |
+| `SDF_AI_RATE_LIMIT` | 10 | Peticiones IA por minuto y usuario |
+| `SDF_LOG_LEVEL` / `SDF_LOG_TRACEBACKS` | `INFO` / desactivado | Registro de logs |
+
+Puntos clave:
+
+- Los secretos de los sinks (contraseñas, URIs, URLs HTTP) se cifran con Fernet antes de guardarse. **Haz copia de `data_output/.sdf_secret_key`** (o fija `SDF_SECRET_KEY`): si se pierde, los secretos guardados no se pueden descifrar.
+- El puerto de la API (8000) solo se publica en `127.0.0.1`. Usa el frontend (puerto 80) o un proxy inverso que **sobrescriba** `X-Real-IP`. No hay TLS: para algo más que localhost pon un proxy con HTTPS delante.
+- Los límites de peticiones se aplican por la IP que ve la API; detrás del proxy de Docker todas las conexiones del host pueden parecer una sola IP (ver [docs/SECURITY.md](docs/SECURITY.md)).
+- **Descargas**: el botón pide un token de un solo uso (60 s, ligado a usuario y fichero); el token de sesión nunca va en la URL.
 - Al detener una simulación pasa por `stopping`; `stopped` solo aparece cuando el fichero ya está cerrado y completo.
-- Login, registro y tokens de descarga tienen límite de peticiones.
-- Limitaciones conocidas (inyección de fórmulas en CSV, DNS rebinding, proxies por entorno): ver `docs/SECURITY.md`.
+- Limitaciones conocidas (inyección de fórmulas en CSV, DNS rebinding, contenedores como root con `./backend` montado en lectura/escritura, sinks no HTTP sin filtro SSRF...): [docs/SECURITY.md](docs/SECURITY.md). Para reportar una vulnerabilidad: [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -121,190 +204,192 @@ Copia las variables a un fichero `.env` (no lo subas a git). Ver [docs/SECURITY.
 
 ### 0. Acceso de Usuario
 
-- Crea cuenta o inicia sesión desde la barra superior.
-- Las simulaciones, histórico y descargas quedan aisladas por usuario.
+- Crea cuenta o inicia sesión desde el modal inicial o la barra superior.
+- Las simulaciones, el histórico y las descargas quedan aisladas por usuario.
+
+![Pantalla principal tras iniciar sesión: configuración global, selector de destino y diseñador de esquema](docs/assets/03-main-config.png)
 
 ### 1. Configuración Global
 
-Define el comportamiento general de la simulación:
+- **Nombre**: identificador de la tarea (se usa en el nombre del fichero).
+- **Registros**: cuántas filas/mensajes generar.
+- **Delay**: espera en segundos entre mensajes (0 = máxima velocidad). Úsalo para que el progreso sea visible o para simular cadencia real.
+- **Dispositivos**: si pones > 1, se inyecta un campo `sensor_id` (y `firmware_ver`) que rota entre IDs virtuales.
 
-- **Nombre**: Identificador de la tarea.
-- **Registros**: Cuántas filas/mensajes quieres generar.
-- **Delay**: Tiempo de espera entre mensajes (0 para máxima velocidad).
-- **Dispositivos**: Si pones > 1, el sistema inyectará automáticamente un campo `sensor_id` que rotará entre IDs virtuales generados.
-
-💡 **Tip**: Tu configuración se guarda automáticamente. Si recargas la página, todo permanecerá como lo dejaste.
+💡 Tu configuración se guarda automáticamente: si recargas la página, todo sigue como lo dejaste.
 
 ### 2. Elegir Destino (Sink)
 
-Selecciona dónde quieres que vayan los datos:
-
-- **File**: Se guardarán en el servidor y podrás descargarlos desde la barra lateral. Soporta JSON, CSV, XML, TOML y TOON.
-- **MQTT**: Requiere Host, Puerto y Topic.
-- **Kafka**: Requiere Bootstrap Servers y Topic.
-- **HTTP**: Requiere la URL del endpoint (hace POST del JSON).
-- **RabbitMQ**: Requiere Host y nombre de la Queue.
-- **PostgreSQL**: Host, puerto, base de datos, usuario, password y tabla destino.
-- **MongoDB**: URI, base de datos y colección destino.
-- **MySQL**: Host, puerto, base de datos, usuario, password y tabla destino.
+- **File**: se guarda en el servidor y se descarga desde la pestaña *Archivos*. JSON, CSV, XML, TOML y TOON.
+- **MQTT**: Host, Puerto y Topic. **Kafka**: Bootstrap Servers y Topic. **RabbitMQ**: Host y Queue.
+- **HTTP**: URL del endpoint (POST del JSON). Con `SDF_BLOCK_PRIVATE_TARGETS=true` (por defecto) no se permiten destinos locales/privados.
+- **PostgreSQL** y **MySQL**: host, puerto, base de datos, usuario, password y tabla. **MongoDB**: URI, base de datos y colección.
 
 ### 3. Diseñar el Modelo (Schema)
 
-Añade campos dinámicamente:
+Pulsa **+ Campo** y elige nombre y tipo. Cada campo admite un `% Null` para simular datos sucios.
 
-- **Tipos Primitivos**: Entero, Flotante (con min/max), Booleano.
-- **Datos Semánticos**: Nombre, Email, Ciudad, UUID, IPv4.
-- **Choice (Lista)**: Define tus propias opciones (Ej: Rojo,Verde,Azul).
-  - **Pesos**: Puedes definir probabilidades (Ej: 0.8, 0.1, 0.1) para que "Rojo" salga el 80% de las veces.
-- **Nulos**: Define un `% Null` para simular datos sucios o fallos de lectura.
+![Animación: añadir campos al esquema (nombre, email, entero con rango, lista con pesos, fecha/hora y serie temporal)](docs/assets/schema-builder.gif)
 
-🔍 **Usa la Vista Previa**: Antes de lanzar, haz clic en "Vista Previa" para ver cómo será el JSON generado.
+![Constructor de esquema con seis campos configurados](docs/assets/04-schema-builder.png)
+
+<a id="tipos-de-campo"></a>
+
+#### Tipos de campo
+
+Los datos realistas usan [Faker](https://faker.readthedocs.io/) con locale `es_ES`. Parámetros no indicados = valor por defecto. Todos los tipos aceptan `% Null` (0-100).
+
+| Tipo (UI) | `type` | Parámetros | Resultado |
+|---|---|---|---|
+| Entero | `int` | `min` (0), `max` (100) | Entero uniforme en `[min, max]` |
+| Decimal | `float` | `min` (0), `max` (100) | Decimal uniforme con 2 decimales |
+| Nombre Persona | `name` | - | Nombre completo |
+| Email | `email` | - | Dirección de email |
+| Ciudad / País | `city` / `country` | - | Nombre de ciudad / país |
+| Teléfono | `phone` | - | Número de teléfono |
+| Dirección | `address` | - | Dirección postal en una línea |
+| Empresa / Profesión | `company` / `job` | - | Nombre de empresa / puesto |
+| IP Address | `ip_address` | - | IPv4 |
+| Latitud / Longitud | `latitude` / `longitude` | - | Coordenada con 6 decimales |
+| Tarjeta Crédito | `credit_card` | - | Número ficticio |
+| IBAN | `iban` | - | IBAN ficticio |
+| URL | `url` | - | URL |
+| Lista Opciones | `choice` | `options` (lista), `weights` (opcional, misma longitud) | Elige una opción; con pesos `0.7,0.2,0.1` la primera sale el 70 % de las veces (sin pesos válidos, uniforme) |
+| Fecha/Hora | `datetime` | - | Instante de generación, ISO 8601 UTC |
+| UUID | `uuid` | - | UUID v4 |
+| Serie Temporal | `timeseries` | `base_value` (50), `trend_slope` (0), `seasonal_amplitude` (0), `seasonal_period` (10), `noise_level` (0) | `base + pendiente·paso + amplitud·sen(2π·paso/periodo) + ruido` |
+
+Además, cada fila incluye automáticamente `_timestamp` (UTC).
+
+🔍 **Vista Previa**: antes de lanzar, pulsa *Vista Previa* para ver filas de ejemplo.
+
+![Modal de vista previa con filas JSON de ejemplo](docs/assets/05-preview.png)
 
 ### 4. Gestión de Plantillas
 
-**SynthDataFactory** ahora incluye un potente sistema de gestión de configuraciones:
-
-#### Guardar una Plantilla
-
 1. Diseña tu configuración (pasos 1-3).
-2. Ve a la pestaña **"Plantillas"** en el sidebar.
-3. Haz clic en **"Guardar Plantilla"**.
-4. Asigna un nombre descriptivo (Ej: "Sensores Temperatura", "Usuarios E-commerce").
+2. En la pestaña **Plantillas** pulsa **Guardar Plantilla** y ponle nombre.
+3. Haz clic en una plantilla para cargarla; también puedes **Duplicar** 📋, **Eliminar** 🗑️, **Exportar** 💾 (JSON) e **Importar** 📤.
 
-#### Cargar una Plantilla
-
-1. Ve a la pestaña **"Plantillas"**.
-2. Haz clic sobre la plantilla que desees usar.
-3. ¡Tu configuración se cargará instantáneamente!
-
-#### Otras Operaciones
-
-- **Duplicar** 📋: Crea una copia para experimentar sin perder la original.
-- **Eliminar** 🗑️: Borra plantillas que ya no necesites.
-- **Exportar** 💾: Descarga la configuración actual como JSON.
-- **Importar** 📤: Carga configuraciones desde archivos JSON.
-
-💡 **Caso de Uso**: Crea plantillas para cada proyecto o tipo de simulación (IoT, E-commerce, Logs, etc.) y reutilízalas cuando necesites.
+![Pestaña Plantillas con una plantilla guardada](docs/assets/08-templates.png)
 
 ### 5. Lanzar y Monitorizar
 
-1. Pulsa **"LANZAR AHORA"**. El sistema validará tu configuración automáticamente.
-2. Verás el progreso en tiempo real en la pestaña **"Activas"** del sidebar.
-3. Puedes **pausar**, **reanudar** o **detener** una simulación en tiempo real.
-4. Si elegiste "File", aparecerá el botón de descarga 📥 en la pestaña **"Archivos"** al finalizar.
+1. Pulsa **LANZAR AHORA**. Se valida la configuración y se aplican las cuotas.
+2. El progreso aparece en tiempo real en la pestaña **Activas**.
+3. Puedes **pausar**, **reanudar** o **detener** la simulación.
+4. Si el destino es *File*, el fichero aparece en **Archivos** al terminar y se descarga con un clic.
+
+![Simulación en ejecución con barra de progreso en la pestaña Activas](docs/assets/06-running.png)
+
+![Animación: lanzar, pausar, reanudar y detener una simulación](docs/assets/run-control.gif)
 
 ---
 
-## 🎯 Interfaz Mejorada
+## 🎯 Interfaz
 
-La nueva versión incluye una interfaz reorganizada con **5 pestañas** en el sidebar:
+El sidebar tiene **5 pestañas**:
 
-### 📌 Pestañas del Sidebar
+1. **🎬 Activas**: simulaciones en curso, progreso en tiempo real, pausa/reanudación/parada.
+2. **📑 Plantillas**: configuraciones guardadas, con acciones de cargar, duplicar, eliminar, exportar e importar.
+3. **📊 Dashboard**: totales de simulaciones y registros, duración media y distribución por estado y formato.
+4. **📁 Archivos**: ficheros generados, con descarga directa.
+5. **🕘 Histórico**: últimas simulaciones con estado final, duración, volumen y formato.
 
-1. **🎬 Activas**: 
-   - Monitoriza simulaciones en curso.
-   - Progreso en tiempo real.
-   - Control de parada inmediata.
+| Dashboard | Archivos | Histórico |
+|---|---|---|
+| ![Dashboard con métricas agregadas](docs/assets/10-dashboard.png) | ![Pestaña Archivos con un fichero descargable](docs/assets/09-files.png) | ![Pestaña Histórico](docs/assets/11-history.png) |
 
-2. **📑 Plantillas**: 
-   - Lista de configuraciones guardadas.
-   - Vista rápida: número de registros y campos.
-   - Acciones: Cargar, Duplicar, Eliminar.
-   - Exportar/Importar configuraciones.
+---
 
-3. **📊 Dashboard**:
-   - Métricas agregadas de las últimas simulaciones.
-   - Totales de simulaciones, registros y duración media.
-   - Distribución por estado y formato.
+## 🔌 API
 
-4. **📁 Archivos**: 
-   - Archivos generados disponibles para descarga.
-   - Auto-refresh cada 3 segundos.
-   - Descarga directa con un clic.
+Todo lo que hace la interfaz se puede hacer por API. Swagger UI: `http://localhost/docs` (ES) y `http://localhost/en/docs` (EN); ReDoc: `http://localhost/redoc`.
 
-5. **🕘 Histórico**:
-   - Últimas simulaciones ejecutadas.
-   - Estado final, duración, volumen generado y formato.
+![Swagger UI de la API](docs/assets/12-swagger.png)
+
+Ejemplo mínimo con `curl`:
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"username":"apiuser","password":"una-clave-larga"}' | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
+
+curl -s -X POST http://localhost/api/simulation/start -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"simulation_name":"demo_api","total_records":100,"target_type":"file","file_format":"csv",
+       "schema_fields":[{"name":"nombre","type":"name"},{"name":"edad","type":"int","min":18,"max":65}]}'
+```
+
+---
+
+## 🤖 Asistente IA (opcional)
+
+Con una `GROQ_API_KEY` válida aparece el botón **Asistente IA** y `/api/ai/generate-schema` genera esquemas desde lenguaje natural. No incluimos capturas ni animaciones del asistente porque requiere una clave personal de Groq que no se distribuye; sin clave el botón simplemente no se muestra. Guía de configuración, ejemplos y solución de problemas: [AI_ASSISTANT.md](AI_ASSISTANT.md) ([English](AI_ASSISTANT.en.md)).
 
 ---
 
 ## 🛠️ Desarrollo Local
-
-Si quieres modificar el código (Python o JS):
 
 ### Estructura de Carpetas
 
 ```
 SynthDataFactory/
 ├── docker-compose.yml
+├── .env.example            # plantilla de variables de entorno
+├── LICENSE  CHANGELOG.md  SECURITY.md
+├── AI_ASSISTANT.md  AI_ASSISTANT.en.md
+├── .github/workflows/ci.yml  # lint + tests
+├── docs/
+│   ├── SECURITY.md         # modelo de seguridad y límites
+│   └── assets/             # capturas, GIFs y scripts para regenerarlos (capture/)
+├── data_output/            # ficheros generados (montado en API y worker)
 ├── backend/
-│   ├── main.py          # API Endpoints
-│   ├── worker.py        # Lógica del proceso en background
-│   ├── core/
-│   │   ├── generator.py # Lógica Faker/Random
-│   │   └── sinks.py     # Conectores (Kafka, MQTT...)
+│   ├── main.py             # API (FastAPI)
+│   ├── worker.py           # ejecución de simulaciones (RQ)
+│   ├── config.py  limits.py  i18n.py  logging_setup.py  redis_client.py
+│   ├── core/               # generator, sinks, state, quotas, heartbeat, redaction, ai_schema
+│   ├── security/           # passwords, secretbox, ssrf, ratelimit, paths
+│   └── tests/              # pytest (unitarios + integration/ con testcontainers)
 └── frontend/
-    ├── src/
-    │   └── index.html   # UI Principal (Vue.js)
-    └── nginx.conf       # Config Proxy
+    ├── src/                # index.html, app.js y vendor/ (Vue, Bootstrap, iconos)
+    └── nginx.conf          # proxy inverso, cabeceras de seguridad y CSP
 ```
 
-Los volúmenes de Docker están configurados para que los cambios en el código se reflejen al reiniciar el contenedor, aunque para nuevas librerías necesitas hacer un rebuild.
+Los volúmenes de Docker montan `./backend` en los contenedores, de modo que los cambios en Python se aplican al reiniciar (`docker compose restart backend-api backend-worker`); para nuevas dependencias hay que reconstruir.
 
 ### Comandos Útiles
 
-**Reiniciar forzando compilación (nuevas librerías)**:
-
 ```bash
-docker-compose down
-docker-compose build --no-cache
-docker-compose up
+docker compose down && docker compose build --no-cache && docker compose up -d   # reconstruir
+docker compose logs -f                      # todos los logs
+docker compose logs -f backend-worker       # un servicio
 ```
 
-**Ver logs en tiempo real**:
+### Tests
 
 ```bash
-docker-compose logs -f
+cd backend
+pip install -r requirements.txt -r requirements-dev.txt
+ruff check . && ruff format --check .
+pytest                                      # los tests de integration/ necesitan Docker
 ```
 
-**Ver logs de un servicio específico**:
+### Regenerar capturas y GIFs
 
-```bash
-docker-compose logs -f worker
-docker-compose logs -f backend
-```
+Los scripts están en [docs/assets/capture/](docs/assets/capture/README.md).
 
 ---
 
-## 🆕 Novedades de la Última Versión
+## 🆕 Novedades: v3.0.0
 
-### v2.0 - "Collaborative Data Ops"
+Versión de **endurecimiento y fiabilidad** (detalle y notas de actualización desde 2.x en el [CHANGELOG](CHANGELOG.md)):
 
-✨ **Nuevas Características**:
+- **Seguridad**: argon2id para contraseñas, secretos de sinks cifrados, protección SSRF en el sink HTTP, tokens de descarga de un solo uso, Redis con contraseña y sin puerto expuesto, cabeceras de seguridad y CSP, vendorización de las dependencias del frontend.
+- **Límites**: cuotas por usuario (registros, dispositivos, concurrencia, almacenamiento) y límites de peticiones en login, registro, descargas e IA.
+- **Corrección**: ficheros JSON/CSV/XML/TOML/TOON siempre válidos, estado final honesto (una ejecución donde todo falla acaba en `error`), `stopped` solo con el fichero cerrado, latido del worker y timeouts.
+- **Operación**: escalado de workers con `--scale`, logs con redacción de secretos, CI y tests de integración.
+- **Rompe compatibilidad**: `REDIS_PASSWORD` obligatoria, API solo en `127.0.0.1`, descargas con token, destinos HTTP privados bloqueados por defecto. Ver [CHANGELOG](CHANGELOG.md#300---2026-12-27).
 
-- **🔄 Auto-guardado**: Las configuraciones se guardan automáticamente mientras trabajas.
-- **📚 Sistema de Plantillas**: Guarda, carga y gestiona múltiples configuraciones.
-- **📋 Duplicar Plantillas**: Experimenta sin perder tus configuraciones originales.
-- **💾 Exportar/Importar**: Comparte configuraciones entre equipos o proyectos.
-- **🔍 Vista Previa JSON**: Visualiza el resultado antes de ejecutar.
-- **🕒 Campo `_timestamp`**: Incluido en preview para reflejar salida real.
-- **⚖️ Pesos en campos `choice`**: Configuración de probabilidades desde la UI.
-- **📁 Formato TOON**: Variante orientada a streaming por bloques `#---`.
-- **🤖 Asistente IA (GROQ)**: Generación automática de schema y sugerencia de sink/config.
-- **🔐 Autenticación multiusuario**: Registro/login y aislamiento por usuario.
-- **🗄️ Exportación a BD**: PostgreSQL, MongoDB y MySQL.
-- **📈 Dashboard + Histórico**: Endpoints `/api/simulation/stats` y `/api/simulation/history`.
-- **⏸️⏯️ Control en vivo**: Pause/Resume además de Stop.
-- **📚 Swagger/ReDoc bilingüe**: `/docs`, `/en/docs`, `/redoc`.
-- **✅ Validación Mejorada**: El sistema verifica la configuración antes de lanzar.
-
-### Mejoras de UX
-
-- Indicador visual de auto-guardado.
-- Transiciones y animaciones suaves.
-- Hover effects para mejor interactividad.
-- Modals mejorados para acciones importantes.
-- Mensajes de validación claros.
+Las versiones anteriores, v2.0 ("Collaborative Data Ops": plantillas, multiusuario, sinks de BD, dashboard, asistente IA) y v1.0 (primera versión), están resumidas en el CHANGELOG.
 
 ---
 
@@ -312,45 +397,27 @@ docker-compose logs -f backend
 
 ### 1. Testing de Sistemas Big Data
 
-Genera millones de registros realistas para probar tu pipeline de datos:
-
 ```
-Configuración: 1.000.000 registros
-Sink: Kafka Topic
-Schema: user_id, timestamp, action, revenue
+Registros: 1.000.000 · Sink: Kafka · Esquema: user_id, action, revenue
 ```
 
 ### 2. Simulación de Flota IoT
 
-Simula 500 sensores enviando datos cada 5 segundos:
-
 ```
-Configuración: 10.000 registros
-Dispositivos: 500
-Delay: 5 segundos
-Sink: MQTT
-Schema: temperatura, humedad, bateria, gps_lat, gps_lon
+Registros: 10.000 · Dispositivos: 50 (UI) · Delay: 5 s · Sink: MQTT
+Esquema: temperatura, humedad, bateria, gps_lat, gps_lon
 ```
 
 ### 3. Datos de Prueba para Desarrollo
 
-Genera CSVs con datos de usuarios para tu aplicación:
-
 ```
-Configuración: 5.000 registros
-Sink: File (CSV)
-Schema: nombre, email, ciudad, edad, suscripcion
+Registros: 5.000 · Sink: File (CSV) · Esquema: nombre, email, ciudad, edad, suscripcion
 ```
 
 ### 4. Load Testing de APIs
 
-Bombardea tu API con tráfico realista:
-
 ```
-Configuración: 100.000 registros
-Delay: 0 (máxima velocidad)
-Sink: HTTP Webhook
-Schema: request_id, endpoint, method, payload
+Registros: 100.000 · Delay: 0 · Sink: HTTP Webhook · Esquema: request_id, endpoint, method, payload
 ```
 
 ---
@@ -360,24 +427,23 @@ Schema: request_id, endpoint, method, payload
 ¡Las Pull Requests son bienvenidas!
 
 1. Haz un **Fork** del proyecto.
-2. Crea tu rama de funcionalidad (`git checkout -b feature/AmazingFeature`).
-3. Commit a tus cambios (`git commit -m 'Add some AmazingFeature'`).
+2. Crea tu rama (`git checkout -b feature/AmazingFeature`).
+3. Haz commit de tus cambios (`git commit -m 'Add some AmazingFeature'`).
 4. Push a la rama (`git push origin feature/AmazingFeature`).
-5. Abre una **Pull Request**.
+5. Abre una **Pull Request** (el CI ejecuta lint y tests).
 
-### Áreas de Mejora
+### Ideas para el futuro
 
-- 🔌 Nuevos conectores (PostgreSQL, MongoDB, S3, etc.)
-- 📊 Visualización de datos generados
-- 🔐 RBAC avanzado (roles/permisos) y SSO
-- 📈 Métricas y estadísticas de simulaciones
-- 🎲 Más tipos de datos (JSON anidado, Arrays, etc.)
+- 🔌 Más conectores (S3, ClickHouse, Redis Streams...).
+- 🔐 RBAC avanzado (roles/permisos) y SSO.
+- 🎲 Tipos de datos estructurados (JSON anidado, arrays).
+- 🧱 Imágenes sin root y UI precompilada (CSP sin `unsafe-eval`).
 
 ---
 
 ## 📄 Licencia
 
-Distribuido bajo la licencia MIT. Ver `LICENSE` para más información.
+Distribuido bajo la licencia MIT. Ver [LICENSE](LICENSE).
 
 ---
 

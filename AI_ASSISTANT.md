@@ -4,6 +4,8 @@
 
 El asistente IA de SynthDataFactory utiliza **GROQ** con el modelo **llama-3.3-70b-versatile** para generar automáticamente esquemas de datos y sugerir configuración de sink basándose en descripciones en lenguaje natural.
 
+> **Nota**: el asistente es opcional y necesita una clave personal de Groq. Por eso este documento no incluye capturas ni animaciones del asistente en funcionamiento; sin clave el botón no se muestra en la interfaz. Para ver la interfaz general, consulta el [README](README.md).
+
 ## 🚀 Configuración
 
 ### 1. Obtener API Key de GROQ
@@ -22,16 +24,19 @@ El asistente IA de SynthDataFactory utiliza **GROQ** con el modelo **llama-3.3-7
    cp .env.example .env
    ```
 
-2. Edita el archivo `.env` y reemplaza `your_groq_api_key_here` con tu API key real:
+2. Edita el archivo `.env`: la línea `# GROQ_API_KEY=` viene comentada. Quita el `#` y pega tu API key real:
    ```
    GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxx
    ```
+   (Si la dejas vacía o comentada, el botón del asistente no aparece. `.env` está en `.gitignore`; no lo subas a git.)
 
-#### Opción B: Variable de entorno del sistema
+#### Opción B: Variable de entorno del shell
 
-En Windows:
-```cmd
-set GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+Docker Compose lee `GROQ_API_KEY` del entorno desde el que ejecutas `docker compose` (el `.env` tiene prioridad menor que una variable ya exportada).
+
+En Windows (PowerShell):
+```powershell
+$env:GROQ_API_KEY = "gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 ```
 
 En Linux/Mac:
@@ -41,20 +46,21 @@ export GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
 ### 3. Reiniciar Docker Compose
 
-Si el sistema ya está en ejecución, reinicia los contenedores para que carguen la nueva variable:
+Si el sistema ya está en ejecución, recrea los contenedores para que carguen la nueva variable (un simple `docker compose restart` **no** relee `.env`):
 
 ```bash
-docker-compose down
-docker-compose up -d
+docker compose up -d
 ```
+
+Comprueba que la clave se ha detectado: al recargar la web debe aparecer el botón **Asistente IA** en la barra superior (sin clave no se muestra).
 
 ## 📝 Cómo Usar el Asistente IA
 
 ### 1. Acceder al Asistente
 
 1. Abre SynthDataFactory en tu navegador (http://localhost)
-2. Inicia sesión (login/registro) en la barra superior
-3. Haz clic en el botón **"⭐ Asistente IA"** en la barra superior
+2. Inicia sesión (login/registro): el endpoint requiere autenticación y tiene un límite de peticiones por usuario (`SDF_AI_RATE_LIMIT`, 10 por minuto por defecto)
+3. Haz clic en el botón **Asistente IA** de la barra superior (solo visible si hay `GROQ_API_KEY`)
 4. Se abrirá un modal con un campo de texto
 
 ### 2. Describir tus Datos
@@ -107,7 +113,7 @@ Transacciones bancarias con monto entre 10-5000 euros, tipo de transacción
 ### 4. Generar el Esquema
 
 1. Escribe tu descripción en el campo de texto
-2. Haz clic en **"🪄 Generar Esquema"**
+2. Haz clic en **Generar Esquema** (la descripción admite hasta 2000 caracteres)
 3. Espera unos segundos mientras la IA procesa tu solicitud
 4. El esquema se cargará automáticamente en el diseñador
 5. Si el modelo lo sugiere, también se aplicará `target_type` y parámetros del sink
@@ -145,8 +151,8 @@ El asistente IA puede generar los siguientes tipos de campos (según disponibili
 
 | Tipo | Descripción | Parámetros |
 |------|-------------|------------|
-| `int` | Número entero | min, max |
-| `float` | Número decimal | min, max |
+| `int` | Número entero | min (0), max (100) |
+| `float` | Número decimal (2 decimales) | min (0), max (100) |
 | `name` | Nombre de persona (Faker) | - |
 | `email` | Dirección de email (Faker) | - |
 | `city` | Nombre de ciudad (Faker) | - |
@@ -161,7 +167,7 @@ El asistente IA puede generar los siguientes tipos de campos (según disponibili
 | `credit_card` | Tarjeta de crédito (ficticia) | - |
 | `iban` | Código IBAN (ficticio) | - |
 | `url` | URL web | - |
-| `choice` | Lista de opciones | options |
+| `choice` | Lista de opciones | options, weights (opcional) |
 | `datetime` | Fecha y hora ISO 8601 | - |
 | `uuid` | Identificador único UUID4 | - |
 | `timeseries` | Serie temporal sintética | base_value, trend_slope, seasonal_amplitude, seasonal_period, noise_level |
@@ -179,15 +185,27 @@ Después de que la IA genere el esquema, puedes:
 
 ## ⚠️ Solución de Problemas
 
-### Error: "GROQ_API_KEY not configured"
-- Verifica que el archivo `.env` existe en la raíz del proyecto
-- Asegúrate de que la variable `GROQ_API_KEY` está correctamente configurada
-- Reinicia Docker Compose: `docker-compose restart`
+### No aparece el botón "Asistente IA"
+- Es lo esperado si `GROQ_API_KEY` está vacía o comentada en `.env`.
+- Tras editar `.env` ejecuta `docker compose up -d` (no basta con `restart`) y recarga la página.
 
-### Error: "Error calling GROQ API"
+### Error: "GROQ_API_KEY not configured in environment variables"
+- Verifica que el archivo `.env` existe en la raíz del proyecto y que la línea `GROQ_API_KEY=...` no está comentada
+- Recrea los contenedores: `docker compose up -d`
+
+### Error: "Error calling AI service"
 - Verifica que tu API key es válida
-- Comprueba tu conexión a internet
-- Revisa si has alcanzado el límite de requests de GROQ (límite gratuito)
+- Comprueba tu conexión a internet desde el contenedor
+- Revisa si has alcanzado el límite de requests de Groq (límite gratuito); el detalle está en `docker compose logs backend-api`
+
+### Error: "Error parsing AI response"
+- El modelo devolvió algo que no es JSON válido. Vuelve a pulsar *Generar Esquema* o reformula la descripción.
+
+### Error: "Too many attempts, try again later" (HTTP 429)
+- Has superado `SDF_AI_RATE_LIMIT` (10 peticiones por minuto por usuario). Espera un minuto o súbelo en `.env`.
+
+### Error: "GROQ library not installed"
+- La imagen del backend está desactualizada: `docker compose build --no-cache backend-api backend-worker && docker compose up -d`
 
 ### El esquema generado no es exactamente lo que necesito
 - El asistente IA hace su mejor esfuerzo, pero puede requerir ajustes manuales
