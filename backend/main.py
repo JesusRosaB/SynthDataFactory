@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from rq import Queue
-from config import Config, env_int
+from config import Config, env_int, groq_model
 import limits
 from worker import simulation_task
 from redis_client import get_redis
@@ -895,7 +895,7 @@ IMPORTANTE: Responde SOLO con el JSON, sin texto adicional."""
                         "content": prompt,
                     }
                 ],
-                model="llama-3.3-70b-versatile",
+                model=groq_model(),
                 temperature=0.7,
                 max_tokens=2048,
             )

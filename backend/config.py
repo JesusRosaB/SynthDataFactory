@@ -18,6 +18,14 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
+def groq_model() -> str:
+    """Groq model for the AI assistant: GROQ_MODEL if set and non-blank, else the default."""
+    return os.getenv("GROQ_MODEL", "").strip() or DEFAULT_GROQ_MODEL
+
+
 class Config:
     REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
     REDIS_PORT = env_int("REDIS_PORT", 6379)

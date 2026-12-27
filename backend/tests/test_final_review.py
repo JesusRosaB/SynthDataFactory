@@ -182,3 +182,35 @@ def test_ai_errors_are_generic(client, monkeypatch):
     assert r.status_code == 500 and "gsk_KEY" not in r.text
     r = _ai(client, monkeypatch, {"no_fields": 1}, headers=h)
     assert r.status_code == 500 and "no_fields" not in r.text
+
+
+def test_ai_model_default_override_and_blank(client, monkeypatch):
+    import main
+
+    seen = []
+
+    class Client:
+        def __init__(self, **kw):
+            self.chat = self
+            self.completions = self
+
+        def create(self, **kw):
+            seen.append(kw["model"])
+            msg = type("M", (), {"content": json.dumps({"schema_fields": []})})()
+            return type("R", (), {"choices": [type("C", (), {"message": msg})()]})()
+
+    monkeypatch.setattr(main, "Groq", Client)
+    monkeypatch.setattr(main.Config, "GROQ_API_KEY", "k")
+    h = auth_headers(client)
+    for env, expected in [
+        (None, "openai/gpt-oss-120b"),
+        ("", "openai/gpt-oss-120b"),
+        ("  ", "openai/gpt-oss-120b"),
+        ("my/model", "my/model"),
+    ]:
+        if env is None:
+            monkeypatch.delenv("GROQ_MODEL", raising=False)
+        else:
+            monkeypatch.setenv("GROQ_MODEL", env)
+        assert client.post("/api/ai/generate-schema", json={"description": "d"}, headers=h).status_code == 200
+        assert seen[-1] == expected

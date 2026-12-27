@@ -55,6 +55,7 @@ Set them in `.env` (never commit it). Empty means default.
 | `SDF_SECRET_KEY` | auto-generated file | Fernet key for secrets at rest |
 | `SDF_SECRET_KEY_FILE` | `${DATA_DIR}/.sdf_secret_key` | Where the generated key is stored |
 | `GROQ_API_KEY` | empty | AI schema generation |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model used by the AI assistant (empty = default) |
 | `AUTH_TOKEN_TTL_SECONDS` | 604800 | Login token lifetime |
 | `SDF_BLOCK_PRIVATE_TARGETS` | false (code) / true (compose) | Also reject RFC1918/private HTTP sink targets |
 | `SDF_MAX_RECORDS` | 10000000 | Records per simulation |
