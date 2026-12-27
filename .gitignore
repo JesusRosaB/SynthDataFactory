@@ -82,3 +82,6 @@ celerybeat-schedule
 .superpowers/
 .sdf_secret_key
 !/backend/ruff.toml
+
+# --- docs capture scripts ---
+docs/**/__pycache__/
