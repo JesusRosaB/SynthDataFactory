@@ -2,9 +2,15 @@
 
 [🇪🇸 Español](AI_ASSISTANT.md) | [🇬🇧 English](AI_ASSISTANT.en.md)
 
-The SynthDataFactory AI Assistant uses **GROQ** with the **llama-3.3-70b-versatile** model to generate data schemas and suggest sink configuration from natural language descriptions.
+The SynthDataFactory AI Assistant uses **GROQ** with the **openai/gpt-oss-120b** model (configurable with `GROQ_MODEL`) to generate data schemas and suggest sink configuration from natural language descriptions.
 
-> **Note**: the assistant is optional and needs a personal Groq key. That is why this document has no screenshots or animations of the assistant running; without a key the button is not shown in the UI. For the general interface see the [README](README.en.md).
+> **Note**: the assistant is optional and needs a Groq key (`GROQ_API_KEY`); without a key the button is not shown in the UI. For the general interface see the [README](README.en.md).
+
+![Animation: open the assistant, type "factory IoT sensors with temperature, humidity and status", generate and see the fields loaded](docs/assets/en/ai-assistant.gif)
+
+| | |
+|---|---|
+| ![AI assistant modal](docs/assets/en/13-ai-assistant.png) | ![Generated schema loaded in the builder](docs/assets/en/14-ai-result.png) |
 
 ## 🚀 Setup
 
@@ -215,7 +221,7 @@ After the AI generates the schema you can:
 
 ## 📊 Limits and Considerations
 
-- **Model used**: llama-3.3-70b-versatile
+- **Model used**: `openai/gpt-oss-120b` by default; configurable with the `GROQ_MODEL` variable
 - **Temperature**: 0.7 (balance between creativity and precision)
 - **Max tokens**: 2048
 - **Response time**: 2-5 seconds typically

@@ -2,9 +2,15 @@
 
 [🇪🇸 Español](AI_ASSISTANT.md) | [🇬🇧 English](AI_ASSISTANT.en.md)
 
-El asistente IA de SynthDataFactory utiliza **GROQ** con el modelo **llama-3.3-70b-versatile** para generar automáticamente esquemas de datos y sugerir configuración de sink basándose en descripciones en lenguaje natural.
+El asistente IA de SynthDataFactory utiliza **GROQ** con el modelo **openai/gpt-oss-120b** (configurable con `GROQ_MODEL`) para generar automáticamente esquemas de datos y sugerir configuración de sink basándose en descripciones en lenguaje natural.
 
-> **Nota**: el asistente es opcional y necesita una clave personal de Groq. Por eso este documento no incluye capturas ni animaciones del asistente en funcionamiento; sin clave el botón no se muestra en la interfaz. Para ver la interfaz general, consulta el [README](README.md).
+> **Nota**: el asistente es opcional y necesita una clave de Groq (`GROQ_API_KEY`); sin clave el botón no se muestra en la interfaz. Para ver la interfaz general, consulta el [README](README.md).
+
+![Animación: abrir el asistente, escribir «sensores IoT de una fábrica con temperatura, humedad y estado», generar y ver los campos cargados](docs/assets/es/ai-assistant.gif)
+
+| | |
+|---|---|
+| ![Modal del asistente IA](docs/assets/es/13-ai-assistant.png) | ![Esquema generado cargado en el constructor](docs/assets/es/14-ai-result.png) |
 
 ## 🚀 Configuración
 
@@ -215,7 +221,7 @@ Después de que la IA genere el esquema, puedes:
 
 ## 📊 Límites y Consideraciones
 
-- **Modelo utilizado**: llama-3.3-70b-versatile
+- **Modelo utilizado**: `openai/gpt-oss-120b` por defecto; configurable con la variable `GROQ_MODEL`
 - **Temperatura**: 0.7 (balance entre creatividad y precisión)
 - **Máximo de tokens**: 2048
 - **Tiempo de respuesta**: 2-5 segundos típicamente

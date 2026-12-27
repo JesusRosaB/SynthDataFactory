@@ -18,7 +18,7 @@ python docs/assets/capture/capture_terminal.py --repo . --branch master   # stop
 
 The UI script registers a user called `demo` and launches a few small simulations, so run it against a throwaway
 stack (`docker compose -p sdf-docs ...`) and remove the generated `data_output/` files afterwards.
-The AI part needs the stack to run with a real `GROQ_API_KEY` (check `GET /api/config/features` -> `ai_enabled: true`); without a key the button is hidden and the AI captures are skipped. If the Groq call fails the script reports it and produces no AI assets (nothing is faked). The English run switches the UI with the in-app ES/EN toggle and shoots `/en/docs` for Swagger.
+The AI part needs the stack to run with a real `GROQ_API_KEY` (check `GET /api/config/features` -> `ai_enabled: true`); without a key the button is hidden and the AI captures are skipped. If the Groq call fails the script reports it and produces no AI assets (nothing is faked); the model defaults to `openai/gpt-oss-120b` and can be set with `GROQ_MODEL`. The English run switches the UI with the in-app ES/EN toggle and shoots `/en/docs` for Swagger.
 On Windows start the `agent-browser` daemon from a plain shell first (e.g. `agent-browser open http://localhost`), otherwise the Python subprocess pipes can hang.
 
 The compose file uses fixed `container_name`s (`sdf_redis`, `sdf_api`, `sdf_frontend`), so the default stack and a

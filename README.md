@@ -172,6 +172,7 @@ Todas las variables se definen en `.env` (plantilla: [.env.example](.env.example
 |---|---|---|
 | `REDIS_PASSWORD` | **obligatoria** | Contraseña de Redis (`requirepass` y clientes) |
 | `GROQ_API_KEY` | vacía | Activa el Asistente IA |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Modelo de Groq que usa el Asistente IA (vacía = por defecto) |
 | `SDF_SECRET_KEY` | fichero autogenerado | Clave Fernet para cifrar secretos de los sinks |
 | `SDF_SECRET_KEY_FILE` | `data_output/.sdf_secret_key` | Dónde se guarda la clave autogenerada |
 | `AUTH_TOKEN_TTL_SECONDS` | 604800 (7 días) | Vida del token de sesión |
@@ -323,7 +324,15 @@ curl -s -X POST http://localhost/api/simulation/start -H "Authorization: Bearer 
 
 ## 🤖 Asistente IA (opcional)
 
-Con una `GROQ_API_KEY` válida aparece el botón **Asistente IA** y `/api/ai/generate-schema` genera esquemas desde lenguaje natural. No incluimos capturas ni animaciones del asistente porque requiere una clave personal de Groq que no se distribuye; sin clave el botón simplemente no se muestra. Guía de configuración, ejemplos y solución de problemas: [AI_ASSISTANT.md](AI_ASSISTANT.md) ([English](AI_ASSISTANT.en.md)).
+Con una `GROQ_API_KEY` válida aparece el botón **Asistente IA** y `/api/ai/generate-schema` genera esquemas desde lenguaje natural. La clave es opcional y se define con `GROQ_API_KEY` (el modelo se puede cambiar con `GROQ_MODEL`); sin clave el botón simplemente no se muestra.
+
+![Animación: abrir el asistente IA, escribir una descripción, generar y ver el esquema cargado en el constructor](docs/assets/es/ai-assistant.gif)
+
+| | |
+|---|---|
+| ![Modal del asistente IA](docs/assets/es/13-ai-assistant.png) | ![Esquema generado por la IA cargado en el constructor](docs/assets/es/14-ai-result.png) |
+
+ Guía de configuración, ejemplos y solución de problemas: [AI_ASSISTANT.md](AI_ASSISTANT.md) ([English](AI_ASSISTANT.en.md)).
 
 ---
 

@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [3.0.1] - 2026-12-27
 
-Documentation-only release (no behaviour change; the API version string is bumped to 3.0.1 so the Swagger
+Documentation release plus one fix (the AI model, below; the API version string is bumped to 3.0.1 so the Swagger
 page, the README badges and this changelog agree).
 
 ### Added
@@ -20,11 +20,12 @@ page, the README badges and this changelog agree).
 
 - `LICENSE` copyright holder is now Jesús Rosa Bilbao.
 
-### Known issue
+### Fixed
 
-- The AI assistant could not be captured: with a valid key Groq answers `NotFoundError` because the hard-coded
-  model `llama-3.3-70b-versatile` is no longer served (`backend/main.py`). `POST /api/ai/generate-schema` returns
-  500 until the model name is updated; this is not fixed in this docs-only release.
+- AI assistant: the hard-coded Groq model `llama-3.3-70b-versatile` is no longer served by Groq, so
+  `POST /api/ai/generate-schema` returned 500 (`NotFoundError`). The model is now configurable with the new
+  optional `GROQ_MODEL` variable (empty/unset uses the default `openai/gpt-oss-120b`).
+- AI assistant walkthrough (screenshots and GIF, ES and EN) added to the READMEs and `AI_ASSISTANT*.md`.
 
 ## [3.0.0] - 2026-12-27
 

@@ -174,6 +174,7 @@ All variables are set in `.env` (template: [.env.example](.env.example)). Empty 
 |---|---|---|
 | `REDIS_PASSWORD` | **required** | Redis password (`requirepass` and clients) |
 | `GROQ_API_KEY` | empty | Enables the AI Assistant |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq model used by the AI Assistant (empty = default) |
 | `SDF_SECRET_KEY` | auto-generated file | Fernet key encrypting sink secrets |
 | `SDF_SECRET_KEY_FILE` | `data_output/.sdf_secret_key` | Where the generated key is stored |
 | `AUTH_TOKEN_TTL_SECONDS` | 604800 (7 days) | Session token lifetime |
@@ -325,7 +326,15 @@ curl -s -X POST http://localhost/api/simulation/start -H "Authorization: Bearer 
 
 ## 🤖 AI Assistant (optional)
 
-With a valid `GROQ_API_KEY` the **AI Assistant** button appears and `/api/ai/generate-schema` generates schemas from natural language. We do not include screenshots or animations of the assistant because it needs a personal Groq key that is not distributed; without a key the button is simply not shown. Setup guide, examples and troubleshooting: [AI_ASSISTANT.en.md](AI_ASSISTANT.en.md) ([Español](AI_ASSISTANT.md)).
+With a valid `GROQ_API_KEY` the **AI Assistant** button appears and `/api/ai/generate-schema` generates schemas from natural language. The key is optional and set with `GROQ_API_KEY` (the model can be changed with `GROQ_MODEL`); without a key the button is simply not shown.
+
+![Animation: open the AI assistant, type a description, generate and see the schema loaded in the builder](docs/assets/en/ai-assistant.gif)
+
+| | |
+|---|---|
+| ![AI assistant modal](docs/assets/en/13-ai-assistant.png) | ![AI-generated schema loaded in the builder](docs/assets/en/14-ai-result.png) |
+
+ Setup guide, examples and troubleshooting: [AI_ASSISTANT.en.md](AI_ASSISTANT.en.md) ([Español](AI_ASSISTANT.md)).
 
 ---
 
