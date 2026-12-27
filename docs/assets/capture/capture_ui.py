@@ -6,10 +6,12 @@ assembles GIFs from screenshot frame sequences with Pillow. Nothing is mocked.
 Usage (stack running on a FRESH data volume, e.g. `docker compose -p sdf-docs up -d`):
     pip install pillow
     npm i -g agent-browser && agent-browser install
-    python docs/assets/capture/capture_ui.py [--base http://localhost] [--out docs/assets]
+    python docs/assets/capture/capture_ui.py --lang es|en [--base http://localhost] [--out docs/assets/<lang>]
 
-Needs internet only for the Swagger page (/docs loads Swagger UI from a CDN).
-The AI assistant is NOT captured: it needs a real GROQ key (the button is hidden without one).
+--lang selects the UI language (the script clicks the in-app ES/EN toggle) and the Swagger page (/docs or /en/docs).
+Needs internet only for the Swagger page (Swagger UI is loaded from a CDN).
+The AI assistant part needs the stack to run with a real GROQ_API_KEY (GET /api/config/features -> ai_enabled);
+without a key the button is hidden and the AI captures are skipped.
 """
 
 import argparse
@@ -23,6 +25,22 @@ from PIL import Image
 
 ENV = dict(os.environ, AGENT_BROWSER_SESSION="sdf-capture")
 DEMO_USER, DEMO_PASS = "demo", "demo-pass-123"
+
+LABELS = {
+    "es": dict(launch="LANZAR", preview="Vista Previa", add_field="+ Campo", files="Archivos", active="Activas",
+               templates="Plantillas", dashboard="Dashboard", history="Histórico", register="Crear", login="Iniciar",
+               docs="/docs", toggle="ES",
+               ai_prompt="sensores IoT de una fábrica con temperatura, humedad y estado",
+               names=["nombre", "email", "edad", "plan", "creado_en", "temperatura"],
+               tpl="Clientes demo"),
+    "en": dict(launch="LAUNCH", preview="Preview", add_field="+ Field", files="Files", active="Active",
+               templates="Templates", dashboard="Dashboard", history="History", register="Create", login="Sign",
+               docs="/en/docs", toggle="EN",
+               ai_prompt="factory IoT sensors with temperature, humidity and status",
+               names=["name", "email", "age", "plan", "created_at", "temperature"],
+               tpl="Demo customers"),
+}
+L = LABELS["es"]
 
 JS_LIB = r"""
 window.alert = () => {}; window.confirm = () => true; window.prompt = (m, d) => d;
@@ -106,17 +124,15 @@ class Cap:
 
     # ---- UI helpers -------------------------------------------------------------------
     def tab(self, label):
-        sdf(f"$sdf.click('.nav-tabs .nav-link', {label!r})")
+        sdf(f"$sdf.click('.nav-tabs .nav-link', {L[label]!r})")
         time.sleep(0.4)
 
     def launch(self):
-        sdf("$sdf.click('button', 'LANZAR')")
+        sdf(f"$sdf.click('button', {L['launch']!r})")
 
     def auth(self, mode, user, pw, submit=True):
-        sdf("const m=document.querySelector('.modal.show');"
-            f"if(!m.textContent.includes({'Crear cuenta' if mode == 'register' else 'Iniciar sesión'!r}) && false){{}}")
         title = js("document.querySelector('.modal.show .modal-title').textContent.trim()")
-        want = "Crear" if mode == "register" else "Iniciar"
+        want = L["register"] if mode == "register" else L["login"]
         if want not in title:
             sdf("document.querySelector('.modal.show .modal-header .btn-outline-secondary').click()")
             time.sleep(0.3)
@@ -133,7 +149,7 @@ class Cap:
 
     def add_field(self, name, ftype, values=None, null_pct=None):
         """values: list of strings typed into the type-specific inputs (in DOM order)."""
-        sdf("$sdf.click('.card-header button', '+ Campo')")
+        sdf(f"$sdf.click('.card-header button', {L['add_field']!r})")
         time.sleep(0.2)
         i = int(js("$sdf.rows().length")) - 1
         sdf(f"$sdf.set($sdf.rows()[{i}].querySelector('input'), {name!r});")
@@ -164,13 +180,14 @@ class Cap:
 
 def build_schema(c, frames=None):
     c.clear_fields()
+    n = L["names"]
     steps = [
-        ("nombre", "name", None, None),
-        ("email", "email", None, 5),
-        ("edad", "int", ["18", "65"], None),
-        ("plan", "choice", ["free,pro,enterprise", "0.7,0.2,0.1"], None),
-        ("creado_en", "datetime", None, None),
-        ("temperatura", "timeseries", ["20", "0.05", "5", "50", "0.5"], None),
+        (n[0], "name", None, None),
+        (n[1], "email", None, 5),
+        (n[2], "int", ["18", "65"], None),
+        (n[3], "choice", ["free,pro,enterprise", "0.7,0.2,0.1"], None),
+        (n[4], "datetime", None, None),
+        (n[5], "timeseries", ["20", "0.05", "5", "50", "0.5"], None),
     ]
     for name, t, vals, nulls in steps:
         c.add_field(name, t, vals, nulls)
@@ -178,16 +195,54 @@ def build_schema(c, frames=None):
             c.frame(frames, 0.9)
 
 
+def ai_capture(c):
+    """Open the AI assistant, type a prompt, generate with the real Groq call and show the loaded schema."""
+    c.clear_fields()
+    frames = []
+    c.frame(frames, 1.0)
+    sdf("document.querySelector('.btn-outline-primary .bi-stars').closest('button').click()")
+    time.sleep(0.6)
+    c.shot("13-ai-assistant.png")
+    c.frame(frames, 1.0)
+    prompt = L["ai_prompt"]
+    words = prompt.split(" ")
+    for i in range(3, len(words) + 1, 3):
+        sdf(f"$sdf.set(document.querySelector('.modal.show textarea'), {' '.join(words[:i])!r});")
+        c.frame(frames, 0.35)
+    sdf(f"$sdf.set(document.querySelector('.modal.show textarea'), {prompt!r});")
+    c.frame(frames, 1.0)
+    sdf("document.querySelector('.modal.show .btn-primary').click()")
+    time.sleep(0.5)
+    c.frame(frames, 0.8)  # spinner visible while the real Groq call runs
+    end = time.time() + 60
+    while time.time() < end and int(js("document.querySelector('.modal.show') ? 1 : 0")):
+        time.sleep(0.5)
+    if int(js("document.querySelector('.modal.show') ? 1 : 0")):
+        raise RuntimeError("AI generation did not finish (modal still open)")
+    time.sleep(0.8)
+    if not int(js("$sdf.rows().length")):
+        raise RuntimeError("AI generation closed the modal but no schema fields were loaded")
+    c.frame(frames, 2.0)
+    c.shot("14-ai-result.png")
+    c.gif(frames, "ai-assistant.gif")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", default="http://localhost")
-    ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), ".."))
+    ap.add_argument("--lang", choices=sorted(LABELS), required=True)
+    ap.add_argument("--out", default=None, help="default: docs/assets/<lang>")
     a = ap.parse_args()
-    c = Cap(a.base, os.path.abspath(a.out))
+    L.update(LABELS[a.lang])
+    out = a.out or os.path.join(os.path.dirname(__file__), "..", a.lang)
+    c = Cap(a.base, os.path.abspath(out))
     c.load()
     ab("set", "viewport", "1280", "800")
     js("localStorage.clear()")
     c.load()
+    if a.lang == "en":
+        sdf("$sdf.click('button', '\\uD83C\\uDDEC\\uD83C\\uDDE7 EN')")  # in-app toggle ES -> EN, persisted in localStorage
+        time.sleep(0.5)
 
     # 1. login / register modal
     time.sleep(0.5)
@@ -212,7 +267,7 @@ def main():
         hero.append(f)
 
     # 3. preview
-    sdf("$sdf.click('button', 'Vista Previa')")
+    sdf(f"$sdf.click('button', {L['preview']!r})")
     time.sleep(1.0)
     c.shot("05-preview.png")
     sdf("document.querySelector('.modal.show .btn-close').click()")
@@ -231,7 +286,7 @@ def main():
     hero.extend(run_frames)
     c.wait_status(["completed"], 60)
     c.frame(hero, 1.0)
-    c.tab("Archivos")
+    c.tab("files")
     time.sleep(1.5)
     c.frame(hero, 1.0)
     c.shot("09-files.png")
@@ -241,7 +296,7 @@ def main():
     c.gif(hero, "hero.gif")
 
     # 5. run / pause / resume / stop GIF
-    c.tab("Activas")
+    c.tab("active")
     ctl = []
     c.set_cfg("control_demo", 300, 0.2, "json")
     c.launch()
@@ -269,23 +324,39 @@ def main():
         c.launch()
         time.sleep(0.5)
     time.sleep(5)
-    c.tab("Plantillas")
+    c.tab("templates")
     sdf("document.querySelector('#sidebar .btn-primary.w-100').click()")
     time.sleep(0.4)
-    sdf("$sdf.set(document.querySelector('.modal.show input[type=text]'), 'Clientes demo');"
+    sdf(f"$sdf.set(document.querySelector('.modal.show input[type=text]'), {L['tpl']!r});"
         "$sdf.click('.modal.show .btn-primary', '')")
     time.sleep(1.2)
     c.shot("08-templates.png")
-    c.tab("Dashboard")
+    c.tab("dashboard")
     time.sleep(1.2)
     c.shot("10-dashboard.png")
-    c.tab("Histórico")
+    c.tab("history")
     time.sleep(1.2)
     c.shot("11-history.png")
-    c.tab("Activas")
+    c.tab("active")
 
-    # 7. Swagger
-    c.load("/docs")
+    # 7. AI assistant (needs a real GROQ_API_KEY; skipped when the button is hidden)
+    c.tab("active")
+    if int(js("document.querySelector('.btn-outline-primary .bi-stars') ? 1 : 0")):
+        try:
+            ai_capture(c)
+        except Exception as exc:  # the real Groq call can fail (e.g. model decommissioned): report, never fake
+            print(f"AI capture FAILED, assets not produced: {exc}")
+            for stale in ("13-ai-assistant.png", "14-ai-result.png", "ai-assistant.gif"):
+                p = os.path.join(c.out, stale)
+                if os.path.exists(p):
+                    os.remove(p)
+            sdf("document.querySelector('.modal.show .btn-secondary')?.click()")
+            time.sleep(0.4)
+    else:
+        print("AI assistant button hidden (no GROQ_API_KEY): skipping AI captures")
+
+    # 8. Swagger
+    c.load(L["docs"])
     time.sleep(4)
     c.shot("12-swagger.png")
     ab("close")

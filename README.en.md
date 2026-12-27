@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml/badge.svg)](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-3.0.0-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.1-blue.svg)](CHANGELOG.md)
 
 [🇪🇸 Español](README.md) | [🇬🇧 English](README.en.md)
 
-![Demo: register, design the schema, launch, watch progress and download the generated file](docs/assets/hero.gif)
+![Demo: register, design the schema, launch, watch progress and download the generated file](docs/assets/en/hero.gif)
 
 **Open source synthetic data generator.**
 
@@ -145,7 +145,7 @@ docker compose up -d --build
 
 5. **Create your user**: there are no default credentials. Click **Crear cuenta** (create account) in the access modal; registering also logs you in. The username is normalised to lowercase and to the characters `[a-z0-9_-]` (minimum 3), the password must be at least 8 characters, and names ending in `-` followed by 8 hexadecimal characters are reserved.
 
-![User registration modal](docs/assets/02-register.png)
+![User registration modal](docs/assets/en/02-register.png)
 
 The interactive API documentation (Swagger UI at `/docs`, `/en/docs`; ReDoc at `/redoc`) loads its assets from a CDN, so those pages do need Internet access; the web application does not.
 
@@ -209,7 +209,7 @@ Key points:
 - Create an account or log in from the initial modal or the top bar.
 - Simulations, history and downloads are isolated per user.
 
-![Main screen after login: global configuration, sink selector and schema designer](docs/assets/03-main-config.png)
+![Main screen after login: global configuration, sink selector and schema designer](docs/assets/en/03-main-config.png)
 
 ### 1. Global Configuration
 
@@ -231,9 +231,9 @@ Key points:
 
 Click **+ Campo** (add field) and choose a name and a type. Every field supports a `% Null` to simulate dirty data.
 
-![Animation: adding fields to the schema (name, email, integer with range, weighted choice, datetime and time series)](docs/assets/schema-builder.gif)
+![Animation: adding fields to the schema (name, email, integer with range, weighted choice, datetime and time series)](docs/assets/en/schema-builder.gif)
 
-![Schema builder with six configured fields](docs/assets/04-schema-builder.png)
+![Schema builder with six configured fields](docs/assets/en/04-schema-builder.png)
 
 <a id="field-types"></a>
 
@@ -265,7 +265,7 @@ In addition, every row automatically includes `_timestamp` (UTC).
 
 🔍 **Preview**: before launching, click *Vista Previa* (preview) to see one sample JSON object (a single sample generated in the browser, not real rows).
 
-![Preview modal with a sample JSON object](docs/assets/05-preview.png)
+![Preview modal with a sample JSON object](docs/assets/en/05-preview.png)
 
 ### 4. Template Management
 
@@ -273,7 +273,7 @@ In addition, every row automatically includes `_timestamp` (UTC).
 2. In the **Plantillas** (Templates) tab click **Guardar Plantilla** (save template) and name it.
 3. Click a template to load it; you can also **Duplicate** 📋, **Delete** 🗑️, **Export** 💾 (JSON) and **Import** 📤.
 
-![Templates tab with a saved template](docs/assets/08-templates.png)
+![Templates tab with a saved template](docs/assets/en/08-templates.png)
 
 ### 5. Launch and Monitor
 
@@ -282,9 +282,9 @@ In addition, every row automatically includes `_timestamp` (UTC).
 3. You can **pause**, **resume** or **stop** the simulation.
 4. If the destination is *File*, the file shows up in **Archivos** when done and downloads with one click.
 
-![Running simulation with progress bar in the Active tab](docs/assets/06-running.png)
+![Running simulation with progress bar in the Active tab](docs/assets/en/06-running.png)
 
-![Animation: launch, pause, resume and stop a simulation](docs/assets/run-control.gif)
+![Animation: launch, pause, resume and stop a simulation](docs/assets/en/run-control.gif)
 
 ---
 
@@ -300,7 +300,7 @@ The sidebar has **5 tabs**:
 
 | Dashboard | Files | History |
 |---|---|---|
-| ![Dashboard with aggregated metrics](docs/assets/10-dashboard.png) | ![Files tab with a downloadable file](docs/assets/09-files.png) | ![History tab](docs/assets/11-history.png) |
+| ![Dashboard with aggregated metrics](docs/assets/en/10-dashboard.png) | ![Files tab with a downloadable file](docs/assets/en/09-files.png) | ![History tab](docs/assets/en/11-history.png) |
 
 ---
 
@@ -308,7 +308,7 @@ The sidebar has **5 tabs**:
 
 Everything the UI does can be done through the API. Swagger UI: `http://localhost/docs` (ES) and `http://localhost/en/docs` (EN); ReDoc: `http://localhost/redoc`.
 
-![API Swagger UI](docs/assets/12-swagger.png)
+![API Swagger UI](docs/assets/en/12-swagger.png)
 
 Minimal `curl` example:
 

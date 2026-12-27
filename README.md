@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml/badge.svg)](https://github.com/JesusRosaB/SynthDataFactory/actions/workflows/ci.yml)
 [![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-green.svg)](LICENSE)
-[![Versión](https://img.shields.io/badge/versi%C3%B3n-3.0.0-blue.svg)](CHANGELOG.md)
+[![Versión](https://img.shields.io/badge/versi%C3%B3n-3.0.1-blue.svg)](CHANGELOG.md)
 
 [🇪🇸 Español](README.md) | [🇬🇧 English](README.en.md)
 
-![Demo: registro, diseño del esquema, lanzamiento, progreso y descarga del fichero generado](docs/assets/hero.gif)
+![Demo: registro, diseño del esquema, lanzamiento, progreso y descarga del fichero generado](docs/assets/es/hero.gif)
 
 **Generador open source de datos sintéticos.**
 
@@ -143,7 +143,7 @@ docker compose up -d --build
 
 5. **Crear tu usuario**: no existen credenciales por defecto. Pulsa **Crear cuenta** en el modal de acceso; el registro te deja con la sesión iniciada. El usuario se normaliza a minúsculas y a los caracteres `[a-z0-9_-]` (mínimo 3), la contraseña debe tener al menos 8 caracteres, y los nombres que terminan en `-` seguido de 8 caracteres hexadecimales están reservados.
 
-![Modal de registro de usuario](docs/assets/02-register.png)
+![Modal de registro de usuario](docs/assets/es/02-register.png)
 
 La documentación interactiva de la API (Swagger UI en `/docs`, `/en/docs`; ReDoc en `/redoc`) carga sus recursos desde un CDN, así que esas páginas sí necesitan Internet; la aplicación web no.
 
@@ -207,7 +207,7 @@ Puntos clave:
 - Crea cuenta o inicia sesión desde el modal inicial o la barra superior.
 - Las simulaciones, el histórico y las descargas quedan aisladas por usuario.
 
-![Pantalla principal tras iniciar sesión: configuración global, selector de destino y diseñador de esquema](docs/assets/03-main-config.png)
+![Pantalla principal tras iniciar sesión: configuración global, selector de destino y diseñador de esquema](docs/assets/es/03-main-config.png)
 
 ### 1. Configuración Global
 
@@ -229,9 +229,9 @@ Puntos clave:
 
 Pulsa **+ Campo** y elige nombre y tipo. Cada campo admite un `% Null` para simular datos sucios.
 
-![Animación: añadir campos al esquema (nombre, email, entero con rango, lista con pesos, fecha/hora y serie temporal)](docs/assets/schema-builder.gif)
+![Animación: añadir campos al esquema (nombre, email, entero con rango, lista con pesos, fecha/hora y serie temporal)](docs/assets/es/schema-builder.gif)
 
-![Constructor de esquema con seis campos configurados](docs/assets/04-schema-builder.png)
+![Constructor de esquema con seis campos configurados](docs/assets/es/04-schema-builder.png)
 
 <a id="tipos-de-campo"></a>
 
@@ -263,7 +263,7 @@ Además, cada fila incluye automáticamente `_timestamp` (UTC).
 
 🔍 **Vista Previa**: antes de lanzar, pulsa *Vista Previa* para ver un objeto JSON de ejemplo (una sola muestra generada en el navegador, no filas reales).
 
-![Modal de vista previa con un objeto JSON de ejemplo](docs/assets/05-preview.png)
+![Modal de vista previa con un objeto JSON de ejemplo](docs/assets/es/05-preview.png)
 
 ### 4. Gestión de Plantillas
 
@@ -271,7 +271,7 @@ Además, cada fila incluye automáticamente `_timestamp` (UTC).
 2. En la pestaña **Plantillas** pulsa **Guardar Plantilla** y ponle nombre.
 3. Haz clic en una plantilla para cargarla; también puedes **Duplicar** 📋, **Eliminar** 🗑️, **Exportar** 💾 (JSON) e **Importar** 📤.
 
-![Pestaña Plantillas con una plantilla guardada](docs/assets/08-templates.png)
+![Pestaña Plantillas con una plantilla guardada](docs/assets/es/08-templates.png)
 
 ### 5. Lanzar y Monitorizar
 
@@ -280,9 +280,9 @@ Además, cada fila incluye automáticamente `_timestamp` (UTC).
 3. Puedes **pausar**, **reanudar** o **detener** la simulación.
 4. Si el destino es *File*, el fichero aparece en **Archivos** al terminar y se descarga con un clic.
 
-![Simulación en ejecución con barra de progreso en la pestaña Activas](docs/assets/06-running.png)
+![Simulación en ejecución con barra de progreso en la pestaña Activas](docs/assets/es/06-running.png)
 
-![Animación: lanzar, pausar, reanudar y detener una simulación](docs/assets/run-control.gif)
+![Animación: lanzar, pausar, reanudar y detener una simulación](docs/assets/es/run-control.gif)
 
 ---
 
@@ -298,7 +298,7 @@ El sidebar tiene **5 pestañas**:
 
 | Dashboard | Archivos | Histórico |
 |---|---|---|
-| ![Dashboard con métricas agregadas](docs/assets/10-dashboard.png) | ![Pestaña Archivos con un fichero descargable](docs/assets/09-files.png) | ![Pestaña Histórico](docs/assets/11-history.png) |
+| ![Dashboard con métricas agregadas](docs/assets/es/10-dashboard.png) | ![Pestaña Archivos con un fichero descargable](docs/assets/es/09-files.png) | ![Pestaña Histórico](docs/assets/es/11-history.png) |
 
 ---
 
@@ -306,7 +306,7 @@ El sidebar tiene **5 pestañas**:
 
 Todo lo que hace la interfaz se puede hacer por API. Swagger UI: `http://localhost/docs` (ES) y `http://localhost/en/docs` (EN); ReDoc: `http://localhost/redoc`.
 
-![Swagger UI de la API](docs/assets/12-swagger.png)
+![Swagger UI de la API](docs/assets/es/12-swagger.png)
 
 Ejemplo mínimo con `curl`:
 
