@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.0.1] - 2026-12-27
+
+Documentation-only release (no behaviour change; the API version string is bumped to 3.0.1 so the Swagger
+page, the README badges and this changelog agree).
+
+### Added
+
+- English-language screenshots and GIFs in `docs/assets/en/`; the Spanish ones moved to `docs/assets/es/`.
+  `README.md` uses the Spanish set and `README.en.md` the English one. `install-terminal.gif` is shared.
+- `docs/assets/capture/capture_ui.py` takes `--lang es|en` and can capture the AI assistant flow when
+  the stack runs with a valid `GROQ_API_KEY`.
+
+### Changed
+
+- `LICENSE` copyright holder is now Jesús Rosa Bilbao.
+
+### Known issue
+
+- The AI assistant could not be captured: with a valid key Groq answers `NotFoundError` because the hard-coded
+  model `llama-3.3-70b-versatile` is no longer served (`backend/main.py`). `POST /api/ai/generate-schema` returns
+  500 until the model name is updated; this is not fixed in this docs-only release.
+
 ## [3.0.0] - 2026-12-27
 
 The hardening and reliability release. There are no new generator features: the focus is on making
