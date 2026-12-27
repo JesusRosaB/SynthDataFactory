@@ -1,0 +1,9 @@
+"""Request-size caps shared by the API models (one place to tune them)."""
+
+MAX_SCHEMA_FIELDS = 100
+MAX_FIELD_NAME_LEN = 64
+MAX_OPTIONS = 1000
+MAX_OPTION_LEN = 256
+MAX_SIM_NAME_LEN = 100
+MAX_AI_DESCRIPTION_LEN = 2000
+MAX_DELAY_SECONDS = 3600

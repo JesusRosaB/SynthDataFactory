@@ -53,6 +53,14 @@ def check_start(user: str, config: dict, redis_conn, data_dir: str | None = None
 
     if int(config.get("total_records") or 0) > max_records:
         raise QuotaError(422, f"total_records exceeds the maximum of {max_records}")
+    duration = float(config.get("total_records") or 0) * float(config.get("delay_seconds") or 0)
+    job_timeout = job_timeout_seconds()
+    if duration > job_timeout:
+        raise QuotaError(
+            422,
+            f"total_records * delay_seconds ({duration:.0f} s) exceeds the job timeout of {job_timeout} s; "
+            "reduce the records or the delay",
+        )
     if int(config.get("device_count") or 1) > max_devices:
         raise QuotaError(422, f"device_count exceeds the maximum of {max_devices}")
     if count_active_simulations(user, redis_conn) >= max_concurrent:

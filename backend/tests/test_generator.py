@@ -91,3 +91,28 @@ def test_include_firmware_false_omits_field():
     row = generate_row([], sensor_pool=["s1"], include_firmware=False)
     assert row["sensor_id"] == "s1"
     assert "firmware_ver" not in row
+
+
+NONE_TS = {k: None for k in ("base_value", "trend_slope", "seasonal_amplitude", "seasonal_period", "noise_level")}
+
+
+def test_timeseries_with_explicit_none_params_uses_defaults():
+    row = generate_row([{"name": "t", "type": "timeseries", **NONE_TS}], step=3)
+    assert row["t"] == 50.0
+
+
+def test_timeseries_with_blank_string_params_uses_defaults():
+    blank = {k: "" for k in NONE_TS}
+    assert generate_row([{"name": "t", "type": "timeseries", **blank}])["t"] == 50.0
+
+
+@pytest.mark.parametrize("ftype", ["int", "float"])
+def test_numeric_with_explicit_none_bounds_uses_defaults(ftype):
+    for _ in range(50):
+        v = generate_row([{"name": "n", "type": ftype, "min": None, "max": None}])["n"]
+        assert 0 <= v <= 100
+
+
+def test_numeric_with_one_none_bound():
+    v = generate_row([{"name": "n", "type": "int", "min": 500, "max": None}])["n"]
+    assert v == 500

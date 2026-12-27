@@ -7,6 +7,20 @@ from datetime import datetime, timezone
 fake = Faker("es_ES")
 
 
+def _num(field: dict, key: str, default: float) -> float:
+    """Numeric param; a missing key, None or blank string all mean `default`."""
+    v = field.get(key)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return default
+    return float(v)
+
+
+def _bounds(field: dict) -> tuple[float, float]:
+    lo = _num(field, "min", 0)
+    hi = _num(field, "max", max(100, lo))
+    return lo, hi
+
+
 def generate_row(schema: list, sensor_pool: list | None = None, step: int = 0, include_firmware: bool = True) -> dict:
     row = {}
 
@@ -56,9 +70,11 @@ def generate_row(schema: list, sensor_pool: list | None = None, step: int = 0, i
         elif ftype == "url":
             val = fake.url()
         elif ftype == "int":
-            val = random.randint(int(field.get("min", 0)), int(field.get("max", 100)))
+            lo, hi = _bounds(field)
+            val = random.randint(int(lo), int(hi))
         elif ftype == "float":
-            val = round(random.uniform(float(field.get("min", 0)), float(field.get("max", 100))), 2)
+            lo, hi = _bounds(field)
+            val = round(random.uniform(lo, hi), 2)
         elif ftype == "choice":
             options = field.get("options", [])
             weights = field.get("weights", None)
@@ -73,11 +89,11 @@ def generate_row(schema: list, sensor_pool: list | None = None, step: int = 0, i
             val = datetime.now(timezone.utc).isoformat()
         elif ftype == "timeseries":
             # Parámetros de configuración para series temporales
-            base_value = float(field.get("base_value", 50.0))
-            trend_slope = float(field.get("trend_slope", 0.0))  # pendiente de tendencia
-            seasonal_amplitude = float(field.get("seasonal_amplitude", 0.0))  # amplitud estacional
-            seasonal_period = float(field.get("seasonal_period", 10))  # período estacional
-            noise_level = float(field.get("noise_level", 0.0))  # nivel de ruido
+            base_value = _num(field, "base_value", 50.0)
+            trend_slope = _num(field, "trend_slope", 0.0)  # pendiente de tendencia
+            seasonal_amplitude = _num(field, "seasonal_amplitude", 0.0)  # amplitud estacional
+            seasonal_period = _num(field, "seasonal_period", 10)  # período estacional
+            noise_level = _num(field, "noise_level", 0.0)  # nivel de ruido
 
             # Calcular componentes
             trend_component = trend_slope * step

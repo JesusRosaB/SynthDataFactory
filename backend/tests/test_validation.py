@@ -188,3 +188,126 @@ def test_non_finite_weights_rejected():
 
     with pytest.raises(ValidationError, match="finite"):
         main.FieldSchema(name="c", type="choice", options=["a", "b"], weights=[float("inf"), 1])
+
+
+# ---- release hardening: blanks, non-finite, caps, null defaults ----
+
+TS = ("base_value", "trend_slope", "seasonal_amplitude", "seasonal_period", "noise_level")
+
+
+def test_blank_numeric_params_coerced_not_422(env):
+    f = {"name": "t", "type": "timeseries", **{k: "" for k in TS}, "min": "", "max": " "}
+    assert post(env, schema_fields=[f]).status_code == 200
+
+
+def test_payload_drops_none_values(env):
+    client, h = env
+    from rq import Queue
+
+    f = {"name": "t", "type": "timeseries", "base_value": None}
+    assert post(env, schema_fields=[f]).status_code == 200
+    import main
+    import rq.job
+
+    ids = Queue(connection=main._r()).job_ids
+    job = rq.job.Job.fetch(ids[0], connection=main._r())
+    cfg = job.args[1]
+    assert all(v is not None for v in cfg.values())
+    assert all(v is not None for fld in cfg["schema_fields"] for v in fld.values())
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_floats_rejected(env, bad):
+    client, h = env
+    import json
+
+    for payload in (
+        body(delay_seconds=bad),
+        body(schema_fields=[{"name": "a", "type": "float", "min": bad}]),
+        body(schema_fields=[{"name": "a", "type": "timeseries", "noise_level": bad}]),
+    ):
+        raw = json.dumps(payload)  # emits Infinity / NaN tokens
+        r = client.post("/api/simulation/start", content=raw, headers={**h, "Content-Type": "application/json"})
+        assert r.status_code == 422, raw
+
+
+def test_delay_cap(env):
+    assert post(env, delay_seconds=3601).status_code == 422
+    assert post(env, delay_seconds=3600, total_records=1).status_code == 200
+
+
+def test_delay_times_records_over_job_timeout_rejected(env, monkeypatch):
+    monkeypatch.setenv("SDF_JOB_TIMEOUT_SECONDS", "100")
+    r = post(env, delay_seconds=2, total_records=100)
+    assert r.status_code == 422
+    assert "job timeout" in r.json()["detail"]
+    assert post(env, delay_seconds=1, total_records=100).status_code == 200
+
+
+def test_size_caps(env):
+    import limits
+
+    field = {"name": "a", "type": "int"}
+    assert post(env, schema_fields=[field] * limits.MAX_SCHEMA_FIELDS).status_code == 200
+    assert post(env, schema_fields=[field] * (limits.MAX_SCHEMA_FIELDS + 1)).status_code == 422
+    assert post(env, schema_fields=[{"name": "x" * (limits.MAX_FIELD_NAME_LEN + 1), "type": "int"}]).status_code == 422
+    ok_opts = {"name": "c", "type": "choice", "options": ["o"] * limits.MAX_OPTIONS}
+    assert post(env, schema_fields=[ok_opts]).status_code == 200
+    too_many = {"name": "c", "type": "choice", "options": ["o"] * (limits.MAX_OPTIONS + 1)}
+    assert post(env, schema_fields=[too_many]).status_code == 422
+    long_opt = {"name": "c", "type": "choice", "options": ["o" * (limits.MAX_OPTION_LEN + 1)]}
+    assert post(env, schema_fields=[long_opt]).status_code == 422
+    assert post(env, simulation_name="n" * (limits.MAX_SIM_NAME_LEN + 1)).status_code == 422
+
+
+def test_ai_description_cap(env):
+    import limits
+
+    client, h = env
+    r = client.post(
+        "/api/ai/generate-schema", json={"description": "d" * (limits.MAX_AI_DESCRIPTION_LEN + 1)}, headers=h
+    )
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"target_type": "mqtt", "mqtt_host": "h", "mqtt_topic": "t", "mqtt_port": None},
+        {
+            "target_type": "postgres",
+            "postgres_host": "h",
+            "postgres_db": "d",
+            "postgres_user": "u",
+            "postgres_password": "p",
+            "postgres_port": None,
+            "postgres_table": None,
+        },
+        {
+            "target_type": "mysql",
+            "mysql_host": "h",
+            "mysql_db": "d",
+            "mysql_user": "u",
+            "mysql_password": "p",
+            "mysql_port": None,
+            "mysql_table": "",
+        },
+        {"target_type": "mongodb", "mongodb_db": "d", "mongodb_uri": None, "mongodb_collection": None},
+    ],
+)
+def test_null_ports_and_tables_use_defaults(client, extra):
+    import main
+
+    cfg = main.SimConfig(**body(**extra))
+    d = cfg.model_dump(exclude_none=True)
+    for k in ("mqtt_port", "postgres_port", "postgres_table", "mysql_port", "mysql_table", "mongodb_uri"):
+        if k in extra:
+            assert d[k] is not None
+    if "mqtt_port" in extra:
+        assert d["mqtt_port"] == 1883
+    if "postgres_table" in extra:
+        assert d["postgres_table"] == "synthetic_data" and d["postgres_port"] == 5432
+    if "mysql_table" in extra:
+        assert d["mysql_table"] == "synthetic_data" and d["mysql_port"] == 3306
+    if "mongodb_uri" in extra:
+        assert d["mongodb_collection"] == "synthetic_data"

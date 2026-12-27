@@ -13,11 +13,13 @@ import redis.exceptions as redis_exc
 from datetime import datetime, timezone
 from enum import Enum
 from fastapi import FastAPI, HTTPException, Depends, Header, Query, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import List, Optional, Dict, Any
 from rq import Queue
 from config import Config, env_int
+import limits
 from worker import simulation_task
 from redis_client import get_redis
 from i18n import TEXTS
@@ -79,11 +81,22 @@ TARGET_REQUIRED = {
 }
 
 
+_BLANK_TO_NONE = ("min", "max", "base_value", "trend_slope", "seasonal_amplitude", "seasonal_period", "noise_level")
+
+
 class FieldSchema(BaseModel):
-    name: str = Field(..., description="Nombre del campo / Field Name", example="temperature")
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    name: str = Field(
+        ..., description="Nombre del campo / Field Name", example="temperature", max_length=limits.MAX_FIELD_NAME_LEN
+    )
     type: str = Field(..., description="Tipo de dato / Data Type (int, float, choice, city...)", example="float")
-    options: Optional[List[str]] = Field(None, description="Opciones para 'choice' / Options for 'choice'")
-    weights: Optional[List[float]] = Field(None, description="Pesos probabilísticos / Probabilistic weights")
+    options: Optional[List[str]] = Field(
+        None, description="Opciones para 'choice' / Options for 'choice'", max_length=limits.MAX_OPTIONS
+    )
+    weights: Optional[List[float]] = Field(
+        None, description="Pesos probabilísticos / Probabilistic weights", max_length=limits.MAX_OPTIONS
+    )
     min: Optional[float] = Field(None, description="Valor mínimo / Min value")
     max: Optional[float] = Field(None, description="Valor máximo / Max value")
     null_percentage: int = Field(0, description="% Nulos / % Nulls", ge=0, le=100)
@@ -92,6 +105,24 @@ class FieldSchema(BaseModel):
     seasonal_amplitude: Optional[float] = Field(None, description="Timeseries: amplitud estacional")
     seasonal_period: Optional[float] = Field(None, description="Timeseries: periodo estacional")
     noise_level: Optional[float] = Field(None, description="Timeseries: nivel de ruido / noise level")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _blank_numbers_are_none(cls, data):
+        # the UI sends "" when a numeric input is cleared
+        if isinstance(data, dict):
+            data = {
+                k: (None if k in _BLANK_TO_NONE and isinstance(v, str) and not v.strip() else v)
+                for k, v in data.items()
+            }
+        return data
+
+    @field_validator("options")
+    @classmethod
+    def _check_options(cls, v):
+        if v is not None and any(len(o) > limits.MAX_OPTION_LEN for o in v):
+            raise ValueError(f"each option must be at most {limits.MAX_OPTION_LEN} characters")
+        return v
 
     @field_validator("type")
     @classmethod
@@ -119,12 +150,29 @@ class FieldSchema(BaseModel):
         return self
 
 
-class SimConfig(BaseModel):
-    model_config = ConfigDict(use_enum_values=True)
+# Optional settings where null / blank means "use the default".
+_DEFAULTED = (
+    "mqtt_port",
+    "postgres_port",
+    "postgres_table",
+    "mongodb_uri",
+    "mongodb_collection",
+    "mysql_port",
+    "mysql_table",
+    "file_format",
+)
 
-    simulation_name: str = Field(..., description="Nombre de simulación / Simulation Name")
+
+class SimConfig(BaseModel):
+    model_config = ConfigDict(use_enum_values=True, allow_inf_nan=False)
+
+    simulation_name: str = Field(
+        ..., description="Nombre de simulación / Simulation Name", max_length=limits.MAX_SIM_NAME_LEN
+    )
     total_records: int = Field(..., description="Total registros / Total records", gt=0)
-    delay_seconds: float = Field(0, description="Retraso (segundos) / Delay (seconds)", ge=0)
+    delay_seconds: float = Field(
+        0, description="Retraso (segundos) / Delay (seconds)", ge=0, le=limits.MAX_DELAY_SECONDS
+    )
     device_count: int = Field(1, description="Cantidad dispositivos / Device count", gt=0)
 
     target_type: TargetType = Field(
@@ -156,10 +204,16 @@ class SimConfig(BaseModel):
     mysql_password: Optional[str] = Field(None, description="MySQL Password")
     mysql_table: Optional[str] = Field("synthetic_data", description="MySQL Table")
 
-    schema_fields: List[FieldSchema] = Field(..., description="Esquema de campos / Field Schema")
+    schema_fields: List[FieldSchema] = Field(
+        ..., description="Esquema de campos / Field Schema", max_length=limits.MAX_SCHEMA_FIELDS
+    )
 
     @model_validator(mode="after")
     def _check_target_fields(self):
+        for name in _DEFAULTED:
+            v = getattr(self, name)
+            if v is None or (isinstance(v, str) and not v.strip()):
+                setattr(self, name, type(self).model_fields[name].default)
         target = self.target_type.value if isinstance(self.target_type, TargetType) else self.target_type
         missing = [f for f in TARGET_REQUIRED[target] if not str(getattr(self, f) or "").strip()]
         if missing:
@@ -185,6 +239,7 @@ class AISchemaRequest(BaseModel):
         ...,
         description="Descripción de los datos a simular / Description of data to simulate",
         example="Sensores IoT de temperatura y humedad",
+        max_length=limits.MAX_AI_DESCRIPTION_LEN,
     )
 
 
@@ -381,6 +436,14 @@ def create_app(lang: str = "es") -> FastAPI:
         redoc_url="/redoc",
     )
 
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        # never echo the submitted values (they may be secrets, or NaN/inf which JSON cannot encode)
+        detail = [
+            {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": str(e.get("msg", ""))} for e in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": detail})
+
     @app.post(
         "/api/auth/register",
         response_model=AuthResponse,
@@ -470,7 +533,7 @@ def create_app(lang: str = "es") -> FastAPI:
                 ssrf.validate_url(config.http_url or "")
             except ValueError as e:
                 raise HTTPException(status_code=422, detail=str(e))
-        config_payload = config.dict()
+        config_payload = config.model_dump(exclude_none=True)
         config_payload["owner_user"] = current_user
         try:
             quotas.check_start(current_user, config_payload, _r(), Config.DATA_DIR)

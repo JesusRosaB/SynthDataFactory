@@ -191,11 +191,12 @@ def test_start_rejects_ssrf_http_target(client):
         "simulation_name": "s",
         "target_type": "http",
         "http_url": "http://169.254.169.254/latest/meta-data",
-        "fields": [],
+        "total_records": 5,
+        "schema_fields": [{"name": "a", "type": "int"}],
     }
     r = client.post("/api/simulation/start", json=body, headers=h)
     assert r.status_code == 422
-    assert "169.254" in r.text or "blocked" in r.text.lower()
+    assert "not allowed" in r.json()["detail"]
 
 
 def test_happy_paths(monkeypatch):
