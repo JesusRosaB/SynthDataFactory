@@ -181,7 +181,7 @@ All variables are set in `.env` (template: [.env.example](.env.example)). Empty 
 | `SDF_MAX_RECORDS` | 10000000 | Records per simulation |
 | `SDF_MAX_DEVICES` | 10000 | Devices per simulation |
 | `SDF_MAX_CONCURRENT_PER_USER` | 5 | Active simulations per user |
-| `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user |
+| `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user. There is no delete endpoint: to free quota, delete files from `data_output/` on the host (names are prefixed `{owner_key}__`) |
 | `SDF_JOB_TIMEOUT_SECONDS` | 86400 | Job timeout (`records × delay` must fit) |
 | `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Sink errors in a row before the run fails |
 | `SDF_HEARTBEAT_STALE_SECONDS` | 30 | No worker heartbeat = simulation marked `error` |
@@ -223,7 +223,7 @@ Key points:
 ### 2. Choose Destination (Sink)
 
 - **File**: saved on the server and downloaded from the *Archivos* (Files) tab. JSON, CSV, XML, TOML and TOON.
-- **MQTT**: Host, Port and Topic. **Kafka**: Bootstrap Servers and Topic. **RabbitMQ**: Host and Queue.
+- **MQTT**: Host and Topic (the port, 1883 by default, can only be changed through the API: the UI has no MQTT port input). **Kafka**: Bootstrap Servers and Topic. **RabbitMQ**: Host and Queue.
 - **HTTP**: endpoint URL (POST of the JSON). With `SDF_BLOCK_PRIVATE_TARGETS=true` (the default) local/private targets are not allowed.
 - **PostgreSQL** and **MySQL**: host, port, database, user, password and table. **MongoDB**: URI, database and collection.
 
@@ -263,9 +263,9 @@ Realistic data uses [Faker](https://faker.readthedocs.io/) with the `es_ES` loca
 
 In addition, every row automatically includes `_timestamp` (UTC).
 
-🔍 **Preview**: before launching, click *Vista Previa* (preview) to see sample rows.
+🔍 **Preview**: before launching, click *Vista Previa* (preview) to see one sample JSON object (a single sample generated in the browser, not real rows).
 
-![Preview modal with sample JSON rows](docs/assets/05-preview.png)
+![Preview modal with a sample JSON object](docs/assets/05-preview.png)
 
 ### 4. Template Management
 
@@ -391,7 +391,7 @@ The **hardening and reliability** release (details and upgrade notes from 2.x in
 - **Operations**: worker scaling with `--scale`, secret-redacting logs, CI and integration tests.
 - **Breaking**: `REDIS_PASSWORD` mandatory, API only on `127.0.0.1`, token-based downloads, private HTTP targets blocked by default. See the [CHANGELOG](CHANGELOG.md#300---2026-12-27).
 
-Earlier versions, v2.0 ("Collaborative Data Ops": templates, multi-user, DB sinks, dashboard, AI assistant) and v1.0 (first release), are summarised in the CHANGELOG.
+Earlier versions, v2.0 ("Collaborative Data Ops": multi-user, PostgreSQL/MongoDB/MySQL sinks, dashboard and history, pause/resume, AI assistant, TOON format and time series) and v1.0 (first release: templates, auto-save, export/import, preview, weights, bilingual Swagger), are summarised in the CHANGELOG.
 
 ---
 

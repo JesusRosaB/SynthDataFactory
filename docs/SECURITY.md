@@ -32,12 +32,14 @@ as important, what is not. To report a vulnerability see [SECURITY.md](../SECURI
   storage is checked again *while the run writes* (flush + directory size every 100 rows and once at the end); a run that
   reaches the limit stops with state `error` and message "storage quota exceeded (N MB)". The in-run check is
   approximate: a run can overshoot by up to ~100 rows, and several simultaneous runs of one user each check on their own.
-  Non-file sinks write nothing to local storage and are not subject to the storage quota. `delay_seconds`
+  Non-file sinks write nothing to local storage and are not subject to the storage quota. There is no API or UI to
+  delete output files: to free quota, delete the files from `data_output/` on the host (they are named
+  `{owner_key}__<name>_<id>.<fmt>`). `delay_seconds`
   is capped at 3600 and `total_records * delay_seconds` must fit in `SDF_JOB_TIMEOUT_SECONDS`. Request sizes are capped (100 fields,
   64-char field names, 1000 options of 256 chars, 2000-char AI descriptions).
 - **Redis** requires a password (`REDIS_PASSWORD`, mandatory in `docker-compose.yml`) and is not published
   on a host port.
-- **Sink errors**: for postgres, mysql, mongodb, kafka, rabbitmq and mqtt the user only sees a generic message ("Could not connect to <sink> target",
+- **Sink errors**: for postgres, mysql, mongodb, kafka, rabbitmq and mqtt the user only sees a generic message, both in the API response and in the UI (the failed simulation's `last_error` is shown on its card) ("Could not connect to <sink> target",
   "<sink> write failed"), so error text cannot be used to probe open/closed ports; the detail stays in the server log.
 - **Logging**: driver errors and stored last-error text are passed through a redactor (known secret values of the
   run, `scheme://user:pass@` credentials and `password=`/`token=`/`api_key=` style pairs, truncated to 300 chars);
@@ -58,7 +60,7 @@ Set them in `.env` (never commit it). Empty means default.
 | `SDF_MAX_RECORDS` | 10000000 | Records per simulation |
 | `SDF_MAX_DEVICES` | 10000 | Devices per simulation |
 | `SDF_MAX_CONCURRENT_PER_USER` | 5 | Active simulations per user |
-| `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user |
+| `SDF_MAX_USER_STORAGE_MB` | 2048 | Output storage per user. There is no delete endpoint: free quota by deleting files from `data_output/` on the host (names are prefixed `{owner_key}__`) |
 | `SDF_JOB_TIMEOUT_SECONDS` | 86400 | RQ job timeout |
 | `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Sink errors in a row before the run fails |
 | `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Running/stopping sim without heartbeat is marked `error` (worker lost) |
@@ -100,8 +102,10 @@ Back up `data_output/.sdf_secret_key` (or keep `SDF_SECRET_KEY` in your secret m
   CSV in a spreadsheet can evaluate them. Generated data is synthetic, but user-defined choices are not escaped.
 - **SSRF / DNS rebinding**: the host is re-resolved before each request, which narrows but does not close the
   time-of-check/time-of-use window. IPv6 forms that embed an IPv4 address (IPv4-mapped, IPv4-compatible
-  `::a.b.c.d`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are unwrapped and checked, but other translation prefixes
-  (for example a site-specific NAT64 prefix) are not recognised. `HTTP_PROXY`/`HTTPS_PROXY` environment
+  `::a.b.c.d`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) are unwrapped and checked; the RFC 8215 local-use NAT64
+  prefix `64:ff9b:1::/48` and Teredo `2001::/32` are blocked outright; other translation prefixes (for example a
+  site-specific NAT64 prefix) are not recognised. Rejections return a generic "Target address is not allowed"
+  (the resolved address is only written to the server log). `HTTP_PROXY`/`HTTPS_PROXY` environment
   variables are honoured by `requests` and would bypass the validated target; do not set them on the worker.
 - **Other sinks** (Postgres, MySQL, MongoDB, Kafka, RabbitMQ, MQTT) connect to whatever host the user gives;
   the SSRF filter applies to the HTTP sink only. Run the stack where egress is restricted if that matters. Their

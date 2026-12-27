@@ -17,4 +17,7 @@ The UI script registers a user called `demo` and launches a few small simulation
 stack (`docker compose -p sdf-docs ...`) and remove the generated `data_output/` files afterwards.
 The AI assistant is intentionally not captured: it needs a personal Groq key (without one its button is hidden).
 
+The compose file uses fixed `container_name`s (`sdf_redis`, `sdf_api`, `sdf_frontend`), so the default stack and a
+capture stack started with `-p sdf-docs` cannot coexist: stop the default stack first (`docker compose down`).
+
 `docs/check_links.py` verifies that every relative link and image in the docs resolves.

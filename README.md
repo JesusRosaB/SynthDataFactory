@@ -179,7 +179,7 @@ Todas las variables se definen en `.env` (plantilla: [.env.example](.env.example
 | `SDF_MAX_RECORDS` | 10000000 | Registros por simulación |
 | `SDF_MAX_DEVICES` | 10000 | Dispositivos por simulación |
 | `SDF_MAX_CONCURRENT_PER_USER` | 5 | Simulaciones activas por usuario |
-| `SDF_MAX_USER_STORAGE_MB` | 2048 | Almacenamiento de salida por usuario |
+| `SDF_MAX_USER_STORAGE_MB` | 2048 | Almacenamiento de salida por usuario. No hay endpoint de borrado: para liberar cuota, borra ficheros de `data_output/` en el host (los nombres llevan el prefijo `{owner_key}__`) |
 | `SDF_JOB_TIMEOUT_SECONDS` | 86400 | Timeout del job (`registros × delay` debe caber) |
 | `SDF_MAX_CONSECUTIVE_ERRORS` | 20 | Errores seguidos del sink antes de fallar |
 | `SDF_HEARTBEAT_STALE_SECONDS` | 30 | Sin latido del worker = simulación en `error` |
@@ -221,7 +221,7 @@ Puntos clave:
 ### 2. Elegir Destino (Sink)
 
 - **File**: se guarda en el servidor y se descarga desde la pestaña *Archivos*. JSON, CSV, XML, TOML y TOON.
-- **MQTT**: Host, Puerto y Topic. **Kafka**: Bootstrap Servers y Topic. **RabbitMQ**: Host y Queue.
+- **MQTT**: Host y Topic (el puerto, 1883 por defecto, solo se puede cambiar vía API: la interfaz no tiene campo de puerto MQTT). **Kafka**: Bootstrap Servers y Topic. **RabbitMQ**: Host y Queue.
 - **HTTP**: URL del endpoint (POST del JSON). Con `SDF_BLOCK_PRIVATE_TARGETS=true` (por defecto) no se permiten destinos locales/privados.
 - **PostgreSQL** y **MySQL**: host, puerto, base de datos, usuario, password y tabla. **MongoDB**: URI, base de datos y colección.
 
@@ -261,9 +261,9 @@ Los datos realistas usan [Faker](https://faker.readthedocs.io/) con locale `es_E
 
 Además, cada fila incluye automáticamente `_timestamp` (UTC).
 
-🔍 **Vista Previa**: antes de lanzar, pulsa *Vista Previa* para ver filas de ejemplo.
+🔍 **Vista Previa**: antes de lanzar, pulsa *Vista Previa* para ver un objeto JSON de ejemplo (una sola muestra generada en el navegador, no filas reales).
 
-![Modal de vista previa con filas JSON de ejemplo](docs/assets/05-preview.png)
+![Modal de vista previa con un objeto JSON de ejemplo](docs/assets/05-preview.png)
 
 ### 4. Gestión de Plantillas
 
@@ -389,7 +389,7 @@ Versión de **endurecimiento y fiabilidad** (detalle y notas de actualización d
 - **Operación**: escalado de workers con `--scale`, logs con redacción de secretos, CI y tests de integración.
 - **Rompe compatibilidad**: `REDIS_PASSWORD` obligatoria, API solo en `127.0.0.1`, descargas con token, destinos HTTP privados bloqueados por defecto. Ver [CHANGELOG](CHANGELOG.md#300---2026-12-27).
 
-Las versiones anteriores, v2.0 ("Collaborative Data Ops": plantillas, multiusuario, sinks de BD, dashboard, asistente IA) y v1.0 (primera versión), están resumidas en el CHANGELOG.
+Las versiones anteriores, v2.0 ("Collaborative Data Ops": multiusuario, sinks de PostgreSQL/MongoDB/MySQL, dashboard e histórico, pausa/reanudación, asistente IA, formato TOON y series temporales) y v1.0 (primera versión: plantillas, auto-guardado, exportar/importar, vista previa, pesos, Swagger bilingüe), están resumidas en el CHANGELOG.
 
 ---
 

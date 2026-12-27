@@ -50,11 +50,15 @@ Security model and known limitations: [docs/SECURITY.md](docs/SECURITY.md).
 - Frontend dependencies (Vue, Bootstrap, Bootstrap Icons) are **vendored** under `frontend/src/vendor/`
   and the app script is external, so the UI works offline and a strict Content-Security-Policy applies.
   (Swagger/ReDoc pages served by FastAPI still load their assets from a CDN.)
-- Frontend shows the API's error detail instead of a generic failure message.
+- Frontend shows the API's error detail instead of a generic failure message, and the `last_error` of a failed
+  simulation on its card (active and history).
+- nginx resolves the API through Docker DNS at request time, so recreating `sdf_api` (`docker compose up -d`
+  after an `.env` change) no longer leaves `/api` returning 502 until the frontend is restarted.
 - Simulation state is kept in an atomic per-user index in Redis (no `KEYS` scans).
 - `docker-compose.yml`: obsolete `version:` key removed; Redis healthcheck; all `SDF_*` variables forwarded.
 - Timestamps are timezone-aware UTC.
-- Numeric field parameters tolerate blank/missing values; request sizes are capped.
+- Numeric field parameters and port inputs tolerate blank/missing values; request sizes are capped. An `int`
+  field with only a negative `max` (default min 0) is rejected with 422 instead of failing every row.
 - Unused `pandas` and `toml` dependencies removed (TOML/TOON have their own serialiser).
 
 ### Fixed
@@ -73,7 +77,9 @@ Security model and known limitations: [docs/SECURITY.md](docs/SECURITY.md).
 - Passwords hashed with argon2id; legacy hashes are upgraded on the next successful login.
 - Sink credentials (and HTTP sink URLs) are Fernet-encrypted before they reach Redis or the job payload.
 - SSRF protection for the HTTP sink: scheme and parser-differential checks, resolved-address checks
-  (including IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms), no redirects, re-resolution before each send.
+  (including IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms; RFC 8215 `64:ff9b:1::/48` and Teredo `2001::/32`
+  are blocked), no redirects, re-resolution before each send. Rejections return a generic message; the resolved
+  address is only logged server-side.
 - Non-HTTP sink errors are generic messages so they cannot be used as a port scanner.
 - Redis requires a password and is not published on a host port.
 - Single-use download tokens; the session token never appears in a URL.
@@ -93,7 +99,8 @@ Security model and known limitations: [docs/SECURITY.md](docs/SECURITY.md).
    files are no longer listed** and need a manual rename (the files are untouched, just invisible):
    - Accounts whose username contains non-ASCII characters (for example `josé`): the file prefix used to be
      the raw name. It is now `owner_key`: the ASCII letters/digits/`_`/`-` of the lower-cased username, a
-     `-`, and the first 8 hex digits of the SHA-1 of the UTF-8 username. Compute it with
+     `-`, and the first 8 hex digits of the SHA-1 of the UTF-8 username. The hash is **case-sensitive**: use the
+     username exactly as stored (lower-case, NFC-normalised), not as typed. Compute it with
      `python -c "import hashlib,sys;u=sys.argv[1];print(''.join(c for c in u.lower() if c in 'abcdefghijklmnopqrstuvwxyz0123456789_-')+'-'+hashlib.sha1(u.encode()).hexdigest()[:8])" "josé"`
      (prints `jos-8e9c993b`) and rename `josé__*.csv` to `jos-8e9c993b__*.csv` inside `data_output/`.
    - Files whose simulation name contained a double underscore (`__`): the owner is read up to the **last**
@@ -102,18 +109,31 @@ Security model and known limitations: [docs/SECURITY.md](docs/SECURITY.md).
 7. HTTP sinks that point to `localhost`/LAN addresses now fail validation. Set
    `SDF_BLOCK_PRIVATE_TARGETS=false` in `.env` (and run `docker compose up -d`) if you rely on them.
 
-## [2.0.0] - 2025-12-17 ("Collaborative Data Ops")
+## [2.0.0] - 2026-03-01 ("Collaborative Data Ops")
 
-- Reusable templates (save, load, duplicate, delete), auto-save, JSON export/import of configurations.
-- JSON preview before launching; `_timestamp` field; weights on `choice` fields; TOON format.
+Tagged commit `57aa0d5`. Everything below is new relative to 1.0.0.
+
 - Multi-user authentication (register/login) with per-user isolation of simulations, history and files.
 - Database sinks: PostgreSQL, MongoDB and MySQL.
-- Dashboard and history (`/api/simulation/stats`, `/api/simulation/history`), pause/resume in addition to stop.
-- Groq-powered AI assistant for schema and sink suggestions (`/api/ai/generate-schema`).
-- Bilingual Swagger/ReDoc (`/docs`, `/en/docs`, `/redoc`) and English/Spanish documentation.
+- Dashboard and history (`/api/simulation/stats`, `/api/simulation/history`); pause/resume in addition to stop.
+- Groq-powered AI assistant for schema suggestions (`/api/ai/generate-schema`).
+- Real TOON output format (1.0.0 only had a "TOML / TOON" label on the TOML option) and a `timeseries` field type
+  (base value, trend, seasonality, noise).
+- More generator types (phone, address, IP address, latitude/longitude, credit card, IBAN, company, job, URL).
+- UI input for `choice` weights, and English/Spanish documentation for the AI assistant.
 
-## [1.0.0] - 2025-12
+### Fixed after 2.0.0 (commit `48ee18b`, 2026-05-14, included in 3.0.0)
 
-- First public version: Docker Compose stack (Nginx + FastAPI + Redis + RQ worker) with a Vue.js designer.
-- Faker-based generator with typed fields, null percentages and multi-sensor mode.
+- The worker no longer fails a long simulation when a Redis status read fails transiently; it keeps going
+  (running/paused) instead of crashing, and a final-state read failure ends as `error`.
+
+## [1.0.0] - 2025-12-19
+
+Tagged commit `08f9c83` (commit date 2025-12-19; GitHub release published 2026-02-13). The first public version.
+
+- Docker Compose stack (Nginx + FastAPI + Redis + RQ worker) with a Vue.js designer.
+- Faker-based generator with typed fields, null percentages, multi-sensor mode (`device_count`) and `_timestamp`.
+- Probabilistic weights on `choice` fields (API), preview of the generated JSON before launching.
+- Reusable templates (save, load, duplicate, delete), auto-save and JSON export/import of configurations.
 - File (JSON, CSV, XML, TOML), MQTT, Kafka, HTTP and RabbitMQ sinks; start/stop of simulations.
+- Bilingual Swagger/ReDoc (`/docs`, `/en/docs`, `/redoc`) and English/Spanish documentation.
